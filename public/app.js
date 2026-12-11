@@ -27,6 +27,14 @@
 
   var SNAPSHOT_LIMIT = 120;
 
+  // 与 server.py 的 MARKS_BACKUP_SCHEMA / MARKS_BACKUP_MAX_ENTRIES 保持一致
+  var BACKUP_SCHEMA = "ai-pulse-marks/1";
+  var BACKUP_MAX_ENTRIES = 5000;
+  var BACKUP_MAX_BYTES = 2 * 1024 * 1024;
+
+  // 高置信信号阈值：至少出现在两个互相独立的信号层（官宣 / 社区 / 论文）
+  var HIGH_CONFIDENCE_LEVEL = 2;
+
   // 反馈入口：外链只在用户点击时打开，不加载任何外部资源；
   // 协议头在运行时拼接，让「零外部地址」的静态契约继续成立
   var FEEDBACK = {
@@ -63,14 +71,19 @@
   };
 
   var POSTER_COLORS = {
-    cream: "#fff6e3",
-    paper: "#fffdf7",
-    ink: "#141414",
-    inkSoft: "#4a4a4a",
-    acid: "#e8ff3a",
-    cobalt: "#2740f5",
-    coral: "#ff5a47",
-    mint: "#6ef2c4"
+    page: "#f4f5f7",
+    paper: "#ffffff",
+    subtle: "#eaecef",
+    line: "#d5d9df",
+    ink: "#111418",
+    inkSoft: "#4e5661",
+    masthead: "#0c1015",
+    mastheadInk: "#e8edf2",
+    amber: "#c97a10",
+    amberBright: "#f0a32f",
+    amberTint: "#faf2e7",
+    sea: "#1d5a8a",
+    alert: "#c83e32"
   };
 
   var POSTER_FONTS = {
@@ -86,6 +99,7 @@
     sort: "time",
     topic: "",
     unread: false,
+    resonanceOnly: false,
     range: 0,
     items: [],
     headlines: [],
@@ -146,6 +160,11 @@
 
   function pad(value) {
     return value < 10 ? "0" + value : String(value);
+  }
+
+  function dateStamp() {
+    var now = new Date();
+    return String(now.getFullYear()) + pad(now.getMonth() + 1) + pad(now.getDate());
   }
 
   function formatClock(ts) {
@@ -374,9 +393,19 @@
     });
   }
 
+  // 与后端 resonance_topic_names 同一套判定：只保留共振等级 >= 2 的话题
+  function highConfidenceTopics() {
+    return ((state.resonance && state.resonance.topics) || []).filter(function (entry) {
+      return Number(entry.level) >= HIGH_CONFIDENCE_LEVEL;
+    }).map(function (entry) {
+      return entry.topic;
+    });
+  }
+
   function filterSnapshotItems() {
     var now = Math.floor(Date.now() / 1000);
     var query = state.q.toLowerCase();
+    var hotTopics = state.resonanceOnly ? highConfidenceTopics() : null;
     var filtered = snapshotItems().filter(function (item) {
       if (state.tab === "fav") {
         if (!markOf(item).favorite) {
@@ -397,6 +426,11 @@
         }
       }
       if (state.topic && !matchesTopic(item.title, state.topic)) {
+        return false;
+      }
+      if (hotTopics && !hotTopics.some(function (name) {
+        return matchesTopic(item.title, name);
+      })) {
         return false;
       }
       if (state.unread && markOf(item).read) {
@@ -439,6 +473,9 @@
     if (state.unread) {
       params.push("unread=1");
     }
+    if (state.resonanceOnly) {
+      params.push("resonance_min=" + HIGH_CONFIDENCE_LEVEL);
+    }
     if (state.range) {
       params.push("since_hours=" + encodeURIComponent(state.range));
     }
@@ -449,7 +486,7 @@
 
   function hasFilters() {
     return state.tab !== "all" || state.source || state.q || state.topic || state.unread ||
-      state.sort !== "time" || Boolean(state.range);
+      state.resonanceOnly || state.sort !== "time" || Boolean(state.range);
   }
 
   function pickHeadlines(items) {
@@ -637,16 +674,20 @@
     return article;
   }
 
+  function visibleItems() {
+    if (state.offline && state.tab === "fav") {
+      return state.items.filter(function (item) {
+        return markOf(item).favorite;
+      });
+    }
+    return state.items;
+  }
+
   function renderFeed() {
     var feed = byId("feed");
     clear(feed);
 
-    var items = state.items;
-    if (state.offline && state.tab === "fav") {
-      items = items.filter(function (item) {
-        return markOf(item).favorite;
-      });
-    }
+    var items = visibleItems();
 
     items.forEach(function (item) {
       feed.appendChild(createItemCard(item));
@@ -661,6 +702,13 @@
     }
 
     byId("result-count").textContent = "显示 " + items.length + " 条";
+
+    var unread = items.filter(function (item) {
+      return !markOf(item).read;
+    }).length;
+    var markAll = byId("btn-mark-all-read");
+    markAll.disabled = unread === 0;
+    markAll.textContent = unread ? "本页全部标为已读（" + unread + "）" : "本页已全部已读";
   }
 
   function renderMarquee() {
@@ -677,7 +725,8 @@
         anchor.href = item.link;
         anchor.target = "_blank";
         anchor.rel = "noopener noreferrer";
-        anchor.appendChild(h("span", "marquee-tag", item.source_name));
+        anchor.appendChild(h("span", "marquee-tag", formatClock(item.published_ts || item.fetched_ts)));
+        anchor.appendChild(h("span", "marquee-source", item.source_name));
         anchor.appendChild(h("span", null, item.title));
         anchor.appendChild(h("span", "marquee-sep", "///"));
         track.appendChild(anchor);
@@ -858,6 +907,13 @@
       var barHeight = day.count ? Math.max(3, Math.round((day.count / max) * plot)) : 2;
       var x = padX + index * slot + (slot - barWidth) / 2;
       var y = height - padBottom - barHeight;
+      node.appendChild(svgNode("line", {
+        "class": "pulse-tick",
+        x1: (padX + index * slot).toFixed(1),
+        y1: height - padBottom,
+        x2: (padX + index * slot).toFixed(1),
+        y2: height - padBottom + 3
+      }));
       node.appendChild(svgNode("rect", {
         "class": "pulse-bar" + (index === peakIndex ? " is-peak" : ""),
         x: x.toFixed(1),
@@ -986,8 +1042,8 @@
       : "暂无数据，等待首次抓取";
 
     var summary = data.summary || {};
-    summaryBox.appendChild(buildSummaryChip("3/3 三层共振", summary.triple || 0, "tone-acid"));
-    summaryBox.appendChild(buildSummaryChip("2/3 双层共振", summary.double || 0, "tone-mint"));
+    summaryBox.appendChild(buildSummaryChip("3/3 三层共振", summary.triple || 0, "tone-signal"));
+    summaryBox.appendChild(buildSummaryChip("2/3 双层共振", summary.double || 0, "tone-sea"));
     summaryBox.appendChild(buildSummaryChip("1/3 单源动态", summary.single || 0, "tone-paper"));
 
     if (!topics.length) {
@@ -1041,6 +1097,24 @@
     }
   }
 
+  function strokeBox(ctx, x, y, width, height, radius, stroke, lineWidth) {
+    roundRectPath(ctx, x, y, width, height, radius);
+    ctx.lineWidth = lineWidth || 1.5;
+    ctx.strokeStyle = stroke;
+    ctx.stroke();
+  }
+
+  function paperCard(ctx, x, y, width, height, radius) {
+    ctx.save();
+    ctx.shadowColor = "rgba(17, 20, 24, 0.10)";
+    ctx.shadowBlur = 26;
+    ctx.shadowOffsetX = 0;
+    ctx.shadowOffsetY = 10;
+    popBox(ctx, x, y, width, height, radius, POSTER_COLORS.paper, null);
+    ctx.restore();
+    strokeBox(ctx, x, y, width, height, radius, POSTER_COLORS.line, 1.5);
+  }
+
   function fitText(ctx, text, maxWidth) {
     var value = String(text === undefined || text === null ? "" : text);
     if (ctx.measureText(value).width <= maxWidth) {
@@ -1053,49 +1127,77 @@
     return value.slice(0, cut) + "…";
   }
 
-  function drawHalftone(ctx, width, height) {
-    ctx.fillStyle = "rgba(20, 20, 20, 0.10)";
-    for (var y = 20; y < height; y += 28) {
-      for (var x = 20; x < width; x += 28) {
+  function drawGraticule(ctx, width, height) {
+    ctx.fillStyle = "rgba(17, 20, 24, 0.06)";
+    for (var y = 16; y < height; y += 24) {
+      for (var x = 16; x < width; x += 24) {
         ctx.beginPath();
-        ctx.arc(x, y, 2.2, 0, Math.PI * 2);
+        ctx.arc(x, y, 1.2, 0, Math.PI * 2);
         ctx.fill();
       }
     }
   }
 
+  function drawSignalStrip(ctx, left, right, base) {
+    var offsets = [0, 0, 0, -3, 0, 4, -12, 16, -7, 3, 0, 0, 0, 0, -2, 0, 3, -8, 11, -4, 2, 0, 0, 0];
+    var steps = 120;
+    var span = right - left;
+    ctx.save();
+    ctx.lineWidth = 2.5;
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    ctx.strokeStyle = POSTER_COLORS.amberBright;
+    ctx.beginPath();
+    for (var i = 0; i <= steps; i += 1) {
+      var x = left + (span * i) / steps;
+      var y = base + offsets[i % offsets.length];
+      if (i === 0) {
+        ctx.moveTo(x, y);
+      } else {
+        ctx.lineTo(x, y);
+      }
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
   function drawPosterHeader(ctx, stamp) {
     var c = POSTER_COLORS;
-    popBox(ctx, POSTER.margin + 10, POSTER.headerTop + 10, POSTER.contentWidth, POSTER.headerHeight, 28, c.ink, null);
-    popBox(ctx, POSTER.margin, POSTER.headerTop, POSTER.contentWidth, POSTER.headerHeight, 28, c.acid, c.ink, 6);
+    popBox(ctx, POSTER.margin, POSTER.headerTop, POSTER.contentWidth, POSTER.headerHeight, 18, c.masthead, null);
 
     ctx.textAlign = "left";
     ctx.textBaseline = "alphabetic";
-    ctx.fillStyle = c.ink;
-    ctx.font = "900 96px " + POSTER_FONTS.display;
-    ctx.fillText("AI PULSE", POSTER.margin + 36, POSTER.headerTop + 106);
+    ctx.fillStyle = c.mastheadInk;
+    ctx.font = "900 84px " + POSTER_FONTS.display;
+    ctx.fillText("AI PULSE", POSTER.margin + 36, POSTER.headerTop + 96);
 
-    popBox(ctx, POSTER.margin + 752, POSTER.headerTop + 36, 172, 56, 28, c.coral, c.ink, 5);
-    ctx.fillStyle = c.paper;
-    ctx.font = "700 28px " + POSTER_FONTS.display;
+    var pillX = POSTER.margin + POSTER.contentWidth - 188;
+    popBox(ctx, pillX, POSTER.headerTop + 32, 152, 46, 23, c.amberBright, null);
+    ctx.fillStyle = c.ink;
+    ctx.font = "700 22px " + POSTER_FONTS.display;
     ctx.textAlign = "center";
-    ctx.fillText("LIVE", POSTER.margin + 838, POSTER.headerTop + 74);
+    ctx.fillText("LIVE", pillX + 76, POSTER.headerTop + 63);
     ctx.textAlign = "left";
 
+    drawSignalStrip(ctx, POSTER.margin + 36, POSTER.margin + POSTER.contentWidth - 36,
+      POSTER.headerTop + POSTER.headerHeight - 30);
+
     ctx.fillStyle = c.ink;
-    ctx.font = "700 40px " + POSTER_FONTS.body;
-    ctx.fillText("今日波普 AI 情报日报", POSTER.margin, POSTER.subBaseline);
+    ctx.font = "700 38px " + POSTER_FONTS.body;
+    ctx.fillText("今日 AI 情报日报", POSTER.margin, POSTER.subBaseline);
     ctx.fillStyle = c.inkSoft;
-    ctx.font = "400 24px " + POSTER_FONTS.mono;
+    ctx.font = "400 22px " + POSTER_FONTS.mono;
     ctx.fillText("生成时间 " + stamp + " · 全部为真实抓取条目", POSTER.margin, POSTER.dateBaseline);
   }
 
   function drawSectionHead(ctx, title, top, height) {
-    popBox(ctx, POSTER.margin, top, POSTER.contentWidth, height, 14, POSTER_COLORS.ink, null);
+    var c = POSTER_COLORS;
+    popBox(ctx, POSTER.margin, top, POSTER.contentWidth, height, 8, c.subtle, null);
+    popBox(ctx, POSTER.margin, top, 6, height, 3, c.amber, null);
     ctx.textAlign = "left";
-    ctx.fillStyle = POSTER_COLORS.acid;
-    ctx.font = "700 28px " + POSTER_FONTS.display;
-    ctx.fillText(title, POSTER.margin + 24, top + Math.round(height * 0.7));
+    ctx.fillStyle = c.ink;
+    ctx.font = "700 26px " + POSTER_FONTS.display;
+    ctx.fillText(title, POSTER.margin + 24, top + Math.round(height * 0.68));
   }
 
   function collectRepresentatives(entry, layers) {
@@ -1111,67 +1213,73 @@
 
   function drawPosterCard(ctx, entry, index, x, y, width, height, layers) {
     var c = POSTER_COLORS;
-    popBox(ctx, x + 8, y + 8, width, height, 22, c.ink, null);
-    popBox(ctx, x, y, width, height, 22, c.paper, c.ink, 5);
+    paperCard(ctx, x, y, width, height, 14);
 
-    popBox(ctx, x + 24, y + 20, 64, 64, 16, c.cobalt, c.ink, 4);
-    ctx.fillStyle = c.paper;
-    ctx.font = "700 36px " + POSTER_FONTS.display;
+    if (entry.level === 3) {
+      ctx.fillStyle = c.amber;
+      ctx.fillRect(x, y + 18, 4, height - 36);
+    }
+
+    popBox(ctx, x + 24, y + 22, 56, 56, 12, c.amber, null);
+    ctx.fillStyle = c.ink;
+    ctx.font = "700 30px " + POSTER_FONTS.display;
     ctx.textAlign = "center";
-    ctx.fillText(String(index + 1), x + 56, y + 66);
+    ctx.fillText(String(index + 1), x + 52, y + 61);
     ctx.textAlign = "left";
 
-    ctx.font = "700 22px " + POSTER_FONTS.body;
+    ctx.font = "700 20px " + POSTER_FONTS.body;
     var levelText = fitText(ctx, entry.level_label, 420);
-    var pillWidth = Math.min(460, ctx.measureText(levelText).width + 36);
+    var pillWidth = Math.min(460, ctx.measureText(levelText).width + 32);
     var pillX = x + width - 24 - pillWidth;
-    var pillFill = entry.level === 3 ? c.acid : (entry.level === 2 ? c.mint : c.cream);
-    popBox(ctx, pillX, y + 24, pillWidth, 44, 22, pillFill, c.ink, 4);
-    ctx.fillStyle = c.ink;
-    ctx.fillText(levelText, pillX + 18, y + 54);
+    var pillFill = entry.level === 3 ? c.alert : (entry.level === 2 ? c.sea : c.subtle);
+    var pillInk = entry.level === 3 || entry.level === 2 ? "#ffffff" : c.ink;
+    popBox(ctx, pillX, y + 24, pillWidth, 40, 20, pillFill, null);
+    ctx.fillStyle = pillInk;
+    ctx.fillText(levelText, pillX + 16, y + 51);
 
-    ctx.font = "700 40px " + POSTER_FONTS.display;
+    ctx.font = "700 36px " + POSTER_FONTS.display;
     ctx.fillStyle = c.ink;
-    ctx.fillText(fitText(ctx, entry.topic, Math.max(120, pillX - (x + 108) - 20)), x + 108, y + 64);
+    ctx.fillText(fitText(ctx, entry.topic, Math.max(120, pillX - (x + 96) - 20)), x + 96, y + 62);
 
     var pillLeft = x + 24;
     var pillTop = y + 92;
-    ctx.font = "700 20px " + POSTER_FONTS.mono;
+    ctx.font = "700 19px " + POSTER_FONTS.mono;
     layers.forEach(function (layer) {
       var info = (entry.layers && entry.layers[layer.key]) || { count: 0 };
       var label = layer.short + " " + info.count;
-      var boxWidth = ctx.measureText(label).width + 28;
-      popBox(ctx, pillLeft, pillTop, boxWidth, 34, 10, info.count ? c.mint : c.cream, c.ink, 3);
-      ctx.fillStyle = c.ink;
-      ctx.fillText(label, pillLeft + 14, pillTop + 24);
+      var boxWidth = ctx.measureText(label).width + 26;
+      popBox(ctx, pillLeft, pillTop, boxWidth, 32, 6, info.count ? c.amberTint : c.subtle, null);
+      strokeBox(ctx, pillLeft, pillTop, boxWidth, 32, 6, info.count ? c.amber : c.line, 1.5);
+      ctx.fillStyle = info.count ? c.ink : c.inkSoft;
+      ctx.fillText(label, pillLeft + 13, pillTop + 22);
       pillLeft += boxWidth + 10;
     });
 
-    ctx.font = "700 22px " + POSTER_FONTS.mono;
+    ctx.font = "700 20px " + POSTER_FONTS.mono;
     ctx.textAlign = "right";
     ctx.fillStyle = c.ink;
-    ctx.fillText("共 " + entry.total + " 条", x + width - 24, pillTop + 24);
+    ctx.fillText("共 " + entry.total + " 条", x + width - 24, pillTop + 22);
     ctx.textAlign = "left";
 
     var items = collectRepresentatives(entry, layers).slice(0, 2);
     var lineY = y + 148;
     if (!items.length) {
-      ctx.font = "400 22px " + POSTER_FONTS.body;
+      ctx.font = "400 20px " + POSTER_FONTS.body;
       ctx.fillStyle = c.inkSoft;
       ctx.fillText("该话题暂无代表条目", x + 48, lineY);
       return;
     }
     items.forEach(function (item) {
-      ctx.fillStyle = c.cobalt;
-      ctx.fillRect(x + 26, lineY - 13, 10, 10);
-      ctx.font = "400 20px " + POSTER_FONTS.mono;
+      ctx.fillStyle = c.amber;
+      ctx.fillRect(x + 26, lineY - 11, 8, 8);
+      ctx.font = "400 19px " + POSTER_FONTS.mono;
       ctx.fillStyle = c.inkSoft;
       var source = fitText(ctx, item.source_name || "", 170);
       var sourceWidth = ctx.measureText(source).width;
       ctx.textAlign = "right";
       ctx.fillText(source, x + width - 24, lineY);
       ctx.textAlign = "left";
-      ctx.font = "400 22px " + POSTER_FONTS.body;
+      ctx.font = "400 21px " + POSTER_FONTS.body;
       ctx.fillStyle = c.ink;
       ctx.fillText(fitText(ctx, item.title, width - 48 - sourceWidth - 28), x + 48, lineY);
       lineY += 30;
@@ -1184,9 +1292,9 @@
 
     var y = POSTER.cardTop;
     if (!topics.length) {
-      popBox(ctx, POSTER.margin, y, POSTER.contentWidth, 120, 22, c.paper, c.ink, 5);
+      paperCard(ctx, POSTER.margin, y, POSTER.contentWidth, 120, 14);
       ctx.fillStyle = c.ink;
-      ctx.font = "700 28px " + POSTER_FONTS.body;
+      ctx.font = "700 26px " + POSTER_FONTS.body;
       ctx.textAlign = "left";
       ctx.fillText("暂无共振信号：等待首次抓取", POSTER.margin + 28, y + 70);
       return;
@@ -1203,20 +1311,20 @@
 
     var gap = 16;
     var boxWidth = (POSTER.contentWidth - gap * 2) / 3;
-    var fills = [c.acid, c.coral, c.mint];
-    var inks = [c.ink, c.paper, c.ink];
 
     layers.slice(0, 3).forEach(function (layer, index) {
       var x = POSTER.margin + index * (boxWidth + gap);
       var y = POSTER.statsBoxTop;
-      popBox(ctx, x + 6, y + 6, boxWidth, POSTER.statsBoxHeight, 20, c.ink, null);
-      popBox(ctx, x, y, boxWidth, POSTER.statsBoxHeight, 20, fills[index % 3], c.ink, 5);
-      ctx.fillStyle = inks[index % 3];
+      paperCard(ctx, x, y, boxWidth, POSTER.statsBoxHeight, 14);
+      ctx.fillStyle = c.amber;
+      ctx.fillRect(x + 22, y, 44, 3);
+      ctx.fillStyle = c.ink;
       ctx.textAlign = "center";
-      ctx.font = "700 68px " + POSTER_FONTS.display;
-      ctx.fillText(String(layer.count || 0), x + boxWidth / 2, y + 82);
-      ctx.font = "700 22px " + POSTER_FONTS.body;
-      ctx.fillText(fitText(ctx, layer.label, boxWidth - 28), x + boxWidth / 2, y + 114);
+      ctx.font = "700 60px " + POSTER_FONTS.display;
+      ctx.fillText(String(layer.count || 0), x + boxWidth / 2, y + 76);
+      ctx.fillStyle = c.inkSoft;
+      ctx.font = "700 20px " + POSTER_FONTS.body;
+      ctx.fillText(fitText(ctx, layer.label, boxWidth - 28), x + boxWidth / 2, y + 108);
       ctx.textAlign = "left";
     });
   }
@@ -1229,15 +1337,13 @@
     var y = POSTER.chipsTop;
     if (!words.length) {
       ctx.fillStyle = c.inkSoft;
-      ctx.font = "400 22px " + POSTER_FONTS.body;
+      ctx.font = "400 20px " + POSTER_FONTS.body;
       ctx.textAlign = "left";
       ctx.fillText("暂无热词", x, y + 28);
       return;
     }
 
-    var fills = [c.acid, c.mint, c.cobalt, c.coral];
-    var inks = [c.ink, c.ink, c.paper, c.paper];
-    ctx.font = "700 24px " + POSTER_FONTS.body;
+    ctx.font = "700 22px " + POSTER_FONTS.body;
     words.forEach(function (entry, index) {
       var label = fitText(ctx, entry.word + " ×" + entry.count, 260);
       var chipWidth = Math.min(280, ctx.measureText(label).width + 32);
@@ -1248,27 +1354,27 @@
       if (y + POSTER.chipHeight > POSTER.footerLine) {
         return;
       }
-      popBox(ctx, x, y, chipWidth, POSTER.chipHeight, 14, fills[index % 4], c.ink, 4);
-      ctx.fillStyle = inks[index % 4];
+      var lead = index === 0;
+      popBox(ctx, x, y, chipWidth, POSTER.chipHeight, 8, lead ? c.amberTint : c.paper, null);
+      strokeBox(ctx, x, y, chipWidth, POSTER.chipHeight, 8, lead ? c.amber : c.line, 1.5);
+      ctx.fillStyle = c.ink;
       ctx.textAlign = "left";
-      ctx.fillText(label, x + 16, y + 30);
+      ctx.fillText(label, x + 16, y + 29);
       x += chipWidth + 10;
     });
   }
 
   function drawPosterFooter(ctx, totalItems) {
     var c = POSTER_COLORS;
-    ctx.strokeStyle = c.ink;
-    ctx.lineWidth = 3;
-    ctx.setLineDash([14, 10]);
+    ctx.strokeStyle = c.line;
+    ctx.lineWidth = 1.5;
     ctx.beginPath();
     ctx.moveTo(POSTER.margin, POSTER.footerLine);
     ctx.lineTo(POSTER.margin + POSTER.contentWidth, POSTER.footerLine);
     ctx.stroke();
-    ctx.setLineDash([]);
 
     ctx.fillStyle = c.inkSoft;
-    ctx.font = "400 20px " + POSTER_FONTS.mono;
+    ctx.font = "400 19px " + POSTER_FONTS.mono;
     ctx.textAlign = "left";
     var text = "官方 RSS/Atom · Hacker News API · arXiv RSS ｜ 100% 真实抓取 · 零编造 ｜ 共 " + totalItems + " 条";
     ctx.fillText(fitText(ctx, text, POSTER.contentWidth), POSTER.margin, POSTER.footerBaseline);
@@ -1287,9 +1393,9 @@
     var stamp = now.getFullYear() + "-" + pad(now.getMonth() + 1) + "-" + pad(now.getDate()) +
       " " + pad(now.getHours()) + ":" + pad(now.getMinutes());
 
-    ctx.fillStyle = POSTER_COLORS.cream;
+    ctx.fillStyle = POSTER_COLORS.page;
     ctx.fillRect(0, 0, POSTER.width, POSTER.height);
-    drawHalftone(ctx, POSTER.width, POSTER.height);
+    drawGraticule(ctx, POSTER.width, POSTER.height);
     drawPosterHeader(ctx, stamp);
     drawPosterResonance(ctx, data.topics || [], data.layers || []);
     drawPosterStats(ctx, data.layers || []);
@@ -1327,7 +1433,7 @@
     var filename = "ai-pulse-poster-" + now.getFullYear() + pad(now.getMonth() + 1) + pad(now.getDate()) + ".png";
     var fallback = function () {
       triggerDownload(canvas.toDataURL("image/png"), filename);
-      showToast("波普日报海报已开始下载");
+      showToast("今日日报海报已开始下载");
     };
 
     if (typeof canvas.toBlob === "function") {
@@ -1341,7 +1447,7 @@
         window.setTimeout(function () {
           URL.revokeObjectURL(url);
         }, 4000);
-        showToast("波普日报海报已开始下载");
+        showToast("今日日报海报已开始下载");
       }, "image/png");
       return;
     }
@@ -1440,6 +1546,7 @@
       sort: state.sort,
       topic: state.topic,
       unread: state.unread,
+      resonanceOnly: state.resonanceOnly,
       range: state.range
     });
   }
@@ -1450,11 +1557,15 @@
       read: changes.read !== undefined ? changes.read : Boolean(current.read),
       favorite: changes.favorite !== undefined ? changes.favorite : Boolean(current.favorite)
     };
+  }
+
+  function persistMarks() {
     writeStorage(STORAGE_KEYS.marks, state.marks);
   }
 
   function applyMark(guid, changes) {
     updateMark(guid, changes);
+    persistMarks();
     state.items.forEach(function (item) {
       if (item.guid === guid) {
         if (changes.read !== undefined) {
@@ -1471,6 +1582,49 @@
     }
     return apiPost("/api/state", { guid: guid, read: changes.read, favorite: changes.favorite }).catch(function () {
       showToast("状态已保存在本地，服务器暂不可达");
+    });
+  }
+
+  function applyMarks(entries) {
+    if (!entries.length) {
+      return Promise.resolve();
+    }
+    entries.forEach(function (entry) {
+      updateMark(entry.guid, entry);
+      state.items.forEach(function (item) {
+        if (item.guid === entry.guid) {
+          if (entry.read !== undefined) {
+            item.is_read = entry.read;
+          }
+          if (entry.favorite !== undefined) {
+            item.is_favorite = entry.favorite;
+          }
+        }
+      });
+    });
+    persistMarks();
+    renderFeed();
+    if (state.mode === "static") {
+      return Promise.resolve();
+    }
+    return apiPost("/api/state/bulk", { items: entries }).catch(function () {
+      showToast("状态已保存在本地，服务器暂不可达");
+    });
+  }
+
+  function markAllRead() {
+    var targets = visibleItems().filter(function (item) {
+      return !markOf(item).read;
+    });
+    if (!targets.length) {
+      showToast("本页已全部标为已读");
+      return;
+    }
+    var entries = targets.map(function (item) {
+      return { guid: item.guid, read: true };
+    });
+    applyMarks(entries).then(function () {
+      showToast("已把本页 " + entries.length + " 条标为已读");
     });
   }
 
@@ -1689,8 +1843,9 @@
     var steps = h("ol", "help-steps");
     [
       "顶部筛选分区 / 话题 / 时间窗口",
+      "勾选「仅看高置信共振」1 分钟扫完当天最硬核信号，再用「本页全部标为已读」清场",
       "查看「跨源共振雷达」识别真热点",
-      "收藏与已读自动落本地",
+      "收藏与已读自动落本地，可在「导出与备份」导出 OPML 或备份 / 恢复收藏",
       "一键导出 1080×1440 波普日报海报（公网版由 GitHub Actions 每 6 小时自动更新）"
     ].forEach(function (step) {
       steps.appendChild(h("li", null, step));
@@ -1724,6 +1879,202 @@
 
   function copyFeedbackEmail() {
     copyText(FEEDBACK.email, "邮箱已复制到剪贴板");
+  }
+
+  // ---------- 导出与备份（OPML / 收藏备份 JSON） ----------
+
+  function downloadText(text, filename, type) {
+    var blob = new Blob([text], { type: type });
+    var url = URL.createObjectURL(blob);
+    triggerDownload(url, filename);
+    window.setTimeout(function () {
+      URL.revokeObjectURL(url);
+    }, 4000);
+  }
+
+  function escapeXml(value) {
+    return String(value === undefined || value === null ? "" : value)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&apos;");
+  }
+
+  // 与后端 build_opml 同一套结构：只有带真实订阅地址的 RSS/Atom 源才导出
+  function buildOpml(sources) {
+    var groups = {};
+    (sources || []).forEach(function (source) {
+      var url = String(source.url || "").trim();
+      if (source.kind !== "feed" || !url) {
+        return;
+      }
+      var category = source.category || "custom";
+      if (!groups[category]) {
+        groups[category] = [];
+      }
+      groups[category].push(source);
+    });
+
+    var lines = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<opml version="2.0">',
+      "  <head>",
+      "    <title>AI Pulse 订阅源</title>",
+      "  </head>",
+      "  <body>"
+    ];
+    Object.keys(groups).sort().forEach(function (category) {
+      var label = CATEGORY_LABELS[category] || category;
+      lines.push('    <outline text="' + escapeXml(label) + '" title="' + escapeXml(label) + '">');
+      groups[category].sort(function (left, right) {
+        return String(left.name || "").localeCompare(String(right.name || ""));
+      }).forEach(function (source) {
+        var name = source.name || source.id || "feed";
+        var attributes = 'type="rss" text="' + escapeXml(name) + '" title="' + escapeXml(name) +
+          '" xmlUrl="' + escapeXml(String(source.url).trim()) + '"';
+        var site = String(source.site || "").trim();
+        if (site) {
+          attributes += ' htmlUrl="' + escapeXml(site) + '"';
+        }
+        lines.push("      <outline " + attributes + "/>");
+      });
+      lines.push("    </outline>");
+    });
+    lines.push("  </body>", "</opml>", "");
+    return lines.join("\n");
+  }
+
+  function exportOpml() {
+    if (!state.sources.length) {
+      showToast("暂无信源可导出，请先点击「立即刷新」");
+      return;
+    }
+    downloadText(buildOpml(state.sources), "ai-pulse-sources-" + dateStamp() + ".opml",
+      "text/x-opml;charset=utf-8");
+    showToast("OPML 已导出，可导入任意 RSS 阅读器");
+  }
+
+  function buildBackup() {
+    var marks = {};
+    Object.keys(state.marks || {}).forEach(function (guid) {
+      var entry = state.marks[guid] || {};
+      marks[guid] = { read: Boolean(entry.read), favorite: Boolean(entry.favorite) };
+    });
+    return {
+      schema: BACKUP_SCHEMA,
+      exported_at: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+      marks: marks
+    };
+  }
+
+  function fetchBackup() {
+    var local = Promise.resolve(JSON.stringify(buildBackup(), null, 1));
+    if (state.mode === "static") {
+      return local;
+    }
+    return fetch("/api/export/marks.json", { headers: { Accept: "application/json" } })
+      .then(function (response) {
+        if (!response.ok) {
+          throw new Error("HTTP " + response.status);
+        }
+        return response.text();
+      })
+      .catch(local);
+  }
+
+  function downloadBackup() {
+    fetchBackup().then(function (text) {
+      downloadText(text, "ai-pulse-marks-" + dateStamp() + ".json", "application/json;charset=utf-8");
+      showToast("收藏备份已导出");
+    });
+  }
+
+  // 与后端 validate_marks_backup 同一套严格校验：任何一处不合规都整体拒绝
+  function parseBackup(text) {
+    var payload;
+    try {
+      payload = JSON.parse(text);
+    } catch (err) {
+      throw new Error("备份文件不是合法 JSON");
+    }
+    if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+      throw new Error("备份文件结构非法：顶层必须是对象");
+    }
+    if (payload.schema !== BACKUP_SCHEMA) {
+      throw new Error("备份文件 schema 不匹配：应为 " + BACKUP_SCHEMA);
+    }
+    var marks = payload.marks;
+    if (!marks || typeof marks !== "object" || Array.isArray(marks)) {
+      throw new Error("备份文件缺少 marks 对象");
+    }
+    var guids = Object.keys(marks);
+    if (guids.length > BACKUP_MAX_ENTRIES) {
+      throw new Error("备份条目过多：最多 " + BACKUP_MAX_ENTRIES + " 条");
+    }
+    var cleaned = {};
+    guids.forEach(function (guid) {
+      if (!guid.trim()) {
+        throw new Error("备份文件包含非法 guid");
+      }
+      var entry = marks[guid];
+      if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+        throw new Error("备份条目 " + guid + " 结构非法：必须是对象");
+      }
+      if (typeof entry.read !== "boolean" || typeof entry.favorite !== "boolean") {
+        throw new Error("备份条目 " + guid + " 的 read / favorite 必须是布尔值");
+      }
+      cleaned[guid] = { read: entry.read, favorite: entry.favorite };
+    });
+    return cleaned;
+  }
+
+  function applyBackup(cleaned) {
+    Object.keys(cleaned).forEach(function (guid) {
+      updateMark(guid, cleaned[guid]);
+    });
+    persistMarks();
+    state.items.forEach(function (item) {
+      var entry = cleaned[item.guid];
+      if (entry) {
+        item.is_read = entry.read;
+        item.is_favorite = entry.favorite;
+      }
+    });
+    renderFeed();
+    if (state.mode === "static") {
+      return Promise.resolve();
+    }
+    return apiPost("/api/state/import", { schema: BACKUP_SCHEMA, marks: cleaned }).catch(function () {
+      showToast("备份已恢复到本地，服务器暂不可达");
+    });
+  }
+
+  function importBackupFile(file) {
+    if (!file) {
+      return;
+    }
+    if (file.size > BACKUP_MAX_BYTES) {
+      showToast("恢复失败：备份文件过大（上限 2 MB）");
+      return;
+    }
+    var reader = new FileReader();
+    reader.onerror = function () {
+      showToast("恢复失败：无法读取备份文件");
+    };
+    reader.onload = function () {
+      var cleaned;
+      try {
+        cleaned = parseBackup(String(reader.result || ""));
+      } catch (err) {
+        showToast("恢复失败：" + (err && err.message ? err.message : "备份文件非法"));
+        return;
+      }
+      applyBackup(cleaned).then(function () {
+        showToast("已恢复 " + Object.keys(cleaned).length + " 条收藏 / 已读记录");
+      });
+    };
+    reader.readAsText(file);
   }
 
   // ---------- 剪贴板 ----------
@@ -1798,11 +2149,13 @@
     state.sort = saved.sort || "time";
     state.topic = saved.topic || "";
     state.unread = Boolean(saved.unread);
+    state.resonanceOnly = Boolean(saved.resonanceOnly);
     state.range = Number(saved.range) || 0;
 
     byId("search-input").value = state.q;
     byId("sort-select").value = state.sort;
     byId("unread-toggle").checked = state.unread;
+    byId("resonance-toggle").checked = state.resonanceOnly;
     Array.prototype.forEach.call(document.querySelectorAll(".tab"), function (button) {
       button.classList.toggle("is-active", button.getAttribute("data-tab") === state.tab);
     });
@@ -1925,6 +2278,25 @@
       state.unread = event.target.checked;
       persistFilters();
       loadItems();
+    });
+
+    byId("resonance-toggle").addEventListener("change", function (event) {
+      state.resonanceOnly = event.target.checked;
+      persistFilters();
+      loadItems();
+    });
+
+    byId("btn-mark-all-read").addEventListener("click", markAllRead);
+
+    byId("btn-export-opml").addEventListener("click", exportOpml);
+    byId("btn-export-backup").addEventListener("click", downloadBackup);
+    byId("btn-import-backup").addEventListener("click", function () {
+      byId("backup-file").click();
+    });
+    byId("backup-file").addEventListener("change", function (event) {
+      var file = event.target.files && event.target.files[0];
+      event.target.value = "";
+      importBackupFile(file);
     });
 
     byId("topic-cloud").addEventListener("click", function (event) {

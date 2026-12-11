@@ -49,6 +49,12 @@ HN_ITEM_PAGE = "https://news.ycombinator.com/item?id={}"
 
 MAX_SUMMARY = 320
 
+# 收藏 / 已读备份契约：schema 变化即视为不兼容，拒绝导入而不是猜测修复。
+MARKS_BACKUP_SCHEMA = "ai-pulse-marks/1"
+MARKS_BACKUP_MAX_ENTRIES = 5000
+# 单次批量状态提交上限：够覆盖一页 120 条，又不会让一次误操作写爆 SQLite。
+BULK_STATE_MAX = 500
+
 # --------------------------------------------------------------------------
 # 信源清单（全部为真实公开源，零 API Key）
 # --------------------------------------------------------------------------
@@ -942,6 +948,98 @@ def build_sources(extra: list[dict] | None = None) -> list[dict]:
 
 
 # --------------------------------------------------------------------------
+# 导出与备份（OPML 订阅源 / 收藏备份）
+# --------------------------------------------------------------------------
+
+
+def build_opml(sources: list[dict], now: int | None = None, title: str = "AI Pulse 订阅源") -> str:
+    """把信源清单导出为标准 OPML 2.0 文档，可直接导入任何 RSS 阅读器。
+
+    只有 kind == "feed" 且带真实 xmlUrl 的信源会被导出：HN 走 JSON API、
+    官宣直达卡片没有订阅地址，导出它们只会让阅读器报错。
+    """
+    opml = ET.Element("opml", {"version": "2.0"})
+    head = ET.SubElement(opml, "head")
+    ET.SubElement(head, "title").text = title
+    ET.SubElement(head, "dateCreated").text = to_iso(int(now if now is not None else time.time()))
+    body = ET.SubElement(opml, "body")
+
+    grouped: dict[str, list[dict]] = {}
+    for source in sources:
+        url = (source.get("url") or "").strip()
+        if source.get("kind") != "feed" or not url:
+            continue
+        grouped.setdefault(source.get("category") or "custom", []).append(source)
+
+    for category in sorted(grouped):
+        label = CATEGORY_LABELS.get(category, category)
+        folder = ET.SubElement(body, "outline", {"text": label, "title": label})
+        for source in sorted(grouped[category], key=lambda entry: entry.get("name") or ""):
+            name = source.get("name") or source.get("id") or "feed"
+            attributes = {"type": "rss", "text": name, "title": name, "xmlUrl": source["url"].strip()}
+            site = (source.get("site") or "").strip()
+            if site:
+                attributes["htmlUrl"] = site
+            ET.SubElement(folder, "outline", attributes)
+
+    return '<?xml version="1.0" encoding="UTF-8"?>\n' + ET.tostring(opml, encoding="unicode") + "\n"
+
+
+def validate_marks_backup(payload) -> dict[str, dict[str, bool]]:
+    """严格校验收藏 / 已读备份：任何一处结构不合规都整体拒绝，绝不部分导入。
+
+    返回 {guid: {"read": bool, "favorite": bool}}；结构非法时抛 ValueError。
+    """
+    if not isinstance(payload, dict):
+        raise ValueError("备份文件结构非法：顶层必须是对象")
+    if payload.get("schema") != MARKS_BACKUP_SCHEMA:
+        raise ValueError(f"备份文件 schema 不匹配：应为 {MARKS_BACKUP_SCHEMA}")
+    marks = payload.get("marks")
+    if not isinstance(marks, dict):
+        raise ValueError("备份文件缺少 marks 对象")
+    if len(marks) > MARKS_BACKUP_MAX_ENTRIES:
+        raise ValueError(f"备份条目过多：最多 {MARKS_BACKUP_MAX_ENTRIES} 条")
+
+    cleaned: dict[str, dict[str, bool]] = {}
+    for guid, entry in marks.items():
+        if not isinstance(guid, str) or not guid.strip():
+            raise ValueError("备份文件包含非法 guid")
+        if not isinstance(entry, dict):
+            raise ValueError(f"备份条目 {guid} 结构非法：必须是对象")
+        read = entry.get("read")
+        favorite = entry.get("favorite")
+        if not isinstance(read, bool) or not isinstance(favorite, bool):
+            raise ValueError(f"备份条目 {guid} 的 read / favorite 必须是布尔值")
+        cleaned[guid] = {"read": read, "favorite": favorite}
+    return cleaned
+
+
+def validate_state_entries(entries) -> list[tuple[str, bool | None, bool | None]]:
+    """校验批量状态提交，全部通过才返回规范化结果，避免半截写入。"""
+    if not isinstance(entries, list) or not entries:
+        raise ValueError("items 必须是非空数组")
+    if len(entries) > BULK_STATE_MAX:
+        raise ValueError(f"单次最多提交 {BULK_STATE_MAX} 条")
+
+    cleaned: list[tuple[str, bool | None, bool | None]] = []
+    for index, entry in enumerate(entries, start=1):
+        if not isinstance(entry, dict):
+            raise ValueError(f"第 {index} 项结构非法：必须是对象")
+        guid = entry.get("guid")
+        guid = guid.strip() if isinstance(guid, str) else ""
+        if not guid:
+            raise ValueError(f"第 {index} 项缺少 guid")
+        read = entry.get("read")
+        favorite = entry.get("favorite")
+        if read is not None and not isinstance(read, bool):
+            raise ValueError(f"第 {index} 项的 read 必须是布尔值")
+        if favorite is not None and not isinstance(favorite, bool):
+            raise ValueError(f"第 {index} 项的 favorite 必须是布尔值")
+        cleaned.append((guid, read, favorite))
+    return cleaned
+
+
+# --------------------------------------------------------------------------
 # 存储与聚合
 # --------------------------------------------------------------------------
 
@@ -1344,6 +1442,7 @@ class Aggregator:
         unread_only: bool = False,
         favorite_only: bool = False,
         since_ts: int | None = None,
+        topics_any: list[str] | None = None,
     ) -> list[dict]:
         sql = [
             """
@@ -1380,14 +1479,21 @@ class Aggregator:
         sql.append("LIMIT ?")
         scan_limit = int(limit) if limit else 400
         # 话题过滤在 Python 侧完成，先放大扫描窗口再截断，保证过滤后的条数与共振矩阵计数一致
-        params.append(max(scan_limit, 2000) if topic else scan_limit)
+        params.append(max(scan_limit, 2000) if (topic or topics_any is not None) else scan_limit)
 
         with closing(self._connect()) as conn:
             rows = conn.execute(" ".join(sql), params).fetchall()
 
         items = [self._row_to_item(row) for row in rows]
         if topic:
-            items = [item for item in items if matches_topic(item["title"], topic)][:scan_limit]
+            items = [item for item in items if matches_topic(item["title"], topic)]
+        if topics_any is not None:
+            items = [
+                item for item in items
+                if any(matches_topic(item["title"], name) for name in topics_any)
+            ]
+        if topic or topics_any is not None:
+            items = items[:scan_limit]
         return items
 
     @staticmethod
@@ -1471,6 +1577,56 @@ class Aggregator:
             row = conn.execute("SELECT is_read, is_favorite FROM user_state WHERE guid=?", (guid,)).fetchone()
         return {"guid": guid, "read": bool(row["is_read"]), "favorite": bool(row["is_favorite"])}
 
+    def set_states(self, entries) -> dict:
+        """批量写入已读 / 收藏状态：先整体校验再落库，任何一项非法都不写盘。"""
+        cleaned = validate_state_entries(entries)
+        now = int(time.time())
+        with closing(self._connect()) as conn:
+            for guid, read, favorite in cleaned:
+                conn.execute(
+                    "INSERT OR IGNORE INTO user_state (guid, is_read, is_favorite, updated_ts) VALUES (?, 0, 0, ?)",
+                    (guid, now),
+                )
+                if read is not None:
+                    conn.execute("UPDATE user_state SET is_read=?, updated_ts=? WHERE guid=?", (1 if read else 0, now, guid))
+                if favorite is not None:
+                    conn.execute(
+                        "UPDATE user_state SET is_favorite=?, updated_ts=? WHERE guid=?",
+                        (1 if favorite else 0, now, guid),
+                    )
+            conn.commit()
+        return {"updated": len(cleaned)}
+
+    def export_marks(self) -> dict:
+        """把库内全部已读 / 收藏记录导出为可离线保存的备份文档。"""
+        with closing(self._connect()) as conn:
+            rows = conn.execute("SELECT guid, is_read, is_favorite FROM user_state ORDER BY guid").fetchall()
+        return {
+            "schema": MARKS_BACKUP_SCHEMA,
+            "exported_at": to_iso(int(time.time())),
+            "marks": {
+                row["guid"]: {"read": bool(row["is_read"]), "favorite": bool(row["is_favorite"])}
+                for row in rows
+            },
+        }
+
+    def import_marks(self, payload) -> dict:
+        """校验并恢复备份文档；结构非法时抛 ValueError，库内状态保持原样。"""
+        marks = validate_marks_backup(payload)
+        now = int(time.time())
+        with closing(self._connect()) as conn:
+            for guid, entry in marks.items():
+                conn.execute(
+                    "INSERT OR IGNORE INTO user_state (guid, is_read, is_favorite, updated_ts) VALUES (?, 0, 0, ?)",
+                    (guid, now),
+                )
+                conn.execute(
+                    "UPDATE user_state SET is_read=?, is_favorite=?, updated_ts=? WHERE guid=?",
+                    (1 if entry["read"] else 0, 1 if entry["favorite"] else 0, now, guid),
+                )
+            conn.commit()
+        return {"imported": len(marks)}
+
     def topics(self, hours: int = 72, limit: int = 16) -> dict:
         items = self.query_items(limit=400, sort="time")
         window = int(hours) * 3600 if hours else 0
@@ -1503,6 +1659,12 @@ class Aggregator:
         result = compute_resonance(items, now=now, per_layer=per_layer, days=days)
         result["window_hours"] = hours
         return result
+
+    def resonance_topic_names(self, min_level: int = 2, hours: int = 0,
+                              now: int | None = None) -> list[str]:
+        """共振等级 >= min_level 的话题名，供「仅看高置信共振信号」过滤复用。"""
+        result = self.resonance(hours=hours, now=now)
+        return [entry["topic"] for entry in result["topics"] if entry["level"] >= min_level]
 
     def status(self) -> dict:
         last = self.last_refresh
@@ -1744,6 +1906,7 @@ class PulseRequestHandler(BaseHTTPRequestHandler):
         try:
             if route == "/api/items":
                 since_hours = max(0, int(first("since_hours", "0") or 0))
+                resonance_min = max(0, min(3, int(first("resonance_min", "0") or 0)))
                 items = self.aggregator.query_items(
                     category=first("category") or None,
                     source_id=first("source") or None,
@@ -1754,12 +1917,16 @@ class PulseRequestHandler(BaseHTTPRequestHandler):
                     unread_only=first("unread") == "1",
                     favorite_only=first("favorite") == "1",
                     since_ts=int(time.time()) - since_hours * 3600 if since_hours else None,
+                    topics_any=(
+                        self.aggregator.resonance_topic_names(min_level=resonance_min)
+                        if resonance_min else None
+                    ),
                 )
                 status = self.aggregator.status()
                 self._send_json(
                     200,
                     {"items": items, "count": len(items), "offline": status["offline"],
-                     "since_hours": since_hours},
+                     "since_hours": since_hours, "resonance_min": resonance_min},
                 )
                 return
 
@@ -1795,6 +1962,28 @@ class PulseRequestHandler(BaseHTTPRequestHandler):
                     markdown.encode("utf-8"),
                     "text/markdown; charset=utf-8",
                     {"Content-Disposition": f'attachment; filename="ai-pulse-briefing-{stamp}.md"'},
+                )
+                return
+
+            if route == "/api/export/opml":
+                opml = build_opml(self.aggregator.sources)
+                stamp = time.strftime("%Y%m%d", time.gmtime())
+                self._send_bytes(
+                    200,
+                    opml.encode("utf-8"),
+                    "text/x-opml; charset=utf-8",
+                    {"Content-Disposition": f'attachment; filename="ai-pulse-sources-{stamp}.opml"'},
+                )
+                return
+
+            if route == "/api/export/marks.json":
+                payload = json.dumps(self.aggregator.export_marks(), ensure_ascii=False, indent=1)
+                stamp = time.strftime("%Y%m%d", time.gmtime())
+                self._send_bytes(
+                    200,
+                    payload.encode("utf-8"),
+                    "application/json; charset=utf-8",
+                    {"Content-Disposition": f'attachment; filename="ai-pulse-marks-{stamp}.json"'},
                 )
                 return
 
@@ -1861,6 +2050,26 @@ class PulseRequestHandler(BaseHTTPRequestHandler):
                     read=bool(read) if read is not None else None,
                     favorite=bool(favorite) if favorite is not None else None,
                 )
+                self._send_json(200, result)
+                return
+
+            if route == "/api/state/bulk":
+                body = self._read_json()
+                try:
+                    result = self.aggregator.set_states(body.get("items"))
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                    return
+                self._send_json(200, result)
+                return
+
+            if route == "/api/state/import":
+                body = self._read_json()
+                try:
+                    result = self.aggregator.import_marks(body)
+                except ValueError as exc:
+                    self._send_json(400, {"error": str(exc)})
+                    return
                 self._send_json(200, result)
                 return
 

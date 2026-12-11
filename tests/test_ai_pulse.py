@@ -24,6 +24,7 @@ import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
+import xml.etree.ElementTree as ET
 from unittest import mock
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -1793,9 +1794,12 @@ class FrontendContractTests(unittest.TestCase):
         self.assertIn('[data-theme="night"]', self.styles_css)
         self.assertIn("Night Pop", self.index_html)
 
-    def test_pop_palette_is_declared(self):
-        for token in ("--cream", "--acid", "--cobalt", "--coral", "--mint"):
+    def test_amber_oscilloscope_palette_is_declared(self):
+        for token in ("--page", "--card", "--subtle", "--ink", "--ink-2", "--signal", "--sea", "--alert"):
             self.assertIn(token, self.styles_css, token)
+        # 旧荧光柠檬黄彻底下线：不允许再出现任何酸性黄变量或色值
+        for legacy in ("--acid", "--mint", "--cobalt", "--coral", "--cream", "#e8ff3a", "#ffe14d"):
+            self.assertNotIn(legacy, self.styles_css.lower(), legacy)
 
     def test_no_hardcoded_absolute_paths(self):
         targets = {
@@ -2203,17 +2207,17 @@ class NightPopFormControlTests(unittest.TestCase):
 
     def test_focus_ring_is_visible_in_both_themes(self):
         self.assertIn(":focus-visible", self.styles_css)
-        self.assertIn("outline: 3px solid var(--cobalt)", self.styles_css)
+        self.assertIn("outline: 2px solid var(--signal)", self.styles_css)
 
     def test_pulse_axis_and_active_row_keep_contrast(self):
         self.assertIn(".pulse-axis", self.styles_css)
         self.assertIn(".res-row.is-active .pulse-line", self.styles_css)
-        self.assertIn("--on-acid-soft", self.styles_css)
+        self.assertIn("--on-signal-soft", self.styles_css)
         self.assertIn('svgNode("line"', self.app_js)
 
-    def test_coral_backgrounds_use_a_theme_aware_ink(self):
-        self.assertIn("--on-coral", self.styles_css)
-        self.assertNotIn("background: var(--coral);\n  color: #fffdf7;", self.styles_css)
+    def test_alert_backgrounds_use_a_theme_aware_ink(self):
+        self.assertIn("--on-alert", self.styles_css)
+        self.assertNotIn("background: var(--alert);\n  color: #ffffff;", self.styles_css)
 
 
 class WorkflowStructureTests(unittest.TestCase):
@@ -2253,6 +2257,745 @@ class WorkflowStructureTests(unittest.TestCase):
 
     def test_snapshot_script_is_part_of_the_project(self):
         self.assertTrue(os.path.isfile(os.path.join(PROJECT_ROOT, "scripts", "export_snapshot.py")))
+
+
+# ---------------------------------------------------------------------------
+# 解析边界：畸形 XML / 空 Feed / 超长标题
+# ---------------------------------------------------------------------------
+
+
+EMPTY_CHANNEL_RSS = """<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"><channel><title>Nothing here</title><link>https://mock.test/</link></channel></rss>
+"""
+
+EMPTY_ATOM = """<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom"><title>Empty</title><id>tag:mock.test,2026:empty</id></feed>
+"""
+
+UNKNOWN_ROOT = """<?xml version="1.0" encoding="UTF-8"?>
+<html><body><p>not a feed at all</p></body></html>
+"""
+
+NAMESPACED_RSS = """<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:custom="https://mock.test/ns">
+  <channel>
+    <title>Namespaced</title>
+    <link>https://mock.test/</link>
+    <item>
+      <title>Namespaced agent entry</title>
+      <link>https://mock.test/ns/agent</link>
+      <custom:creator>Ns Author</custom:creator>
+      <pubDate>Thu, 10 Dec 2026 12:00:00 GMT</pubDate>
+    </item>
+  </channel>
+</rss>
+"""
+
+
+class FeedBoundaryTests(unittest.TestCase):
+    """畸形与边界输入：解析器必须「要么给出干净条目，要么明确失败」，绝不半真半假。"""
+
+    def setUp(self):
+        self.source = TEST_SOURCES[0]
+
+    def test_empty_payload_raises(self):
+        for payload in (b"", b"   \n", b"\x00\x01\x02"):
+            with self.assertRaises(Exception):
+                server.parse_feed(payload, self.source, FIXED_NOW)
+
+    def test_truncated_and_unbalanced_xml_raises(self):
+        for payload in (
+            MALFORMED_XML,
+            b"<rss><channel><item><title>a</title></channel></rss>",
+            b'<?xml version="1.0"?><rss version="2.0"><channel><item><title>&bad;</title></item></channel></rss>',
+            b"<rss><channel><item><title>unclosed",
+        ):
+            with self.assertRaises(Exception):
+                server.parse_feed(payload, self.source, FIXED_NOW)
+
+    def test_empty_channel_and_empty_atom_return_no_items(self):
+        self.assertEqual(server.parse_feed(EMPTY_CHANNEL_RSS.encode("utf-8"), self.source, FIXED_NOW), [])
+        self.assertEqual(server.parse_feed(EMPTY_ATOM.encode("utf-8"), TEST_SOURCES[1], FIXED_NOW), [])
+
+    def test_unknown_root_element_is_not_an_error(self):
+        # 非 feed 文档不该炸掉整条抓取链路，只是没有条目
+        self.assertEqual(server.parse_feed(UNKNOWN_ROOT.encode("utf-8"), self.source, FIXED_NOW), [])
+
+    def test_namespaced_elements_are_still_parsed(self):
+        items = server.parse_feed(NAMESPACED_RSS.encode("utf-8"), self.source, FIXED_NOW)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]["title"], "Namespaced agent entry")
+        self.assertEqual(items[0]["author"], "Ns Author")
+
+    def test_blank_title_is_skipped(self):
+        xml = """<?xml version="1.0"?><rss version="2.0"><channel>
+        <item><title>   </title><link>https://mock.test/blank</link></item>
+        <item><title>Real</title><link>https://mock.test/real</link></item>
+        </channel></rss>"""
+        items = server.parse_feed(xml.encode("utf-8"), self.source, FIXED_NOW)
+        self.assertEqual([item["title"] for item in items], ["Real"])
+
+    def test_overlong_title_is_truncated_with_ellipsis(self):
+        long_title = "Agent " * 2000
+        xml = f"""<?xml version="1.0"?><rss version="2.0"><channel>
+        <item><title>{long_title}</title><link>https://mock.test/long</link></item>
+        </channel></rss>"""
+        item = server.parse_feed(xml.encode("utf-8"), self.source, FIXED_NOW)[0]
+        self.assertLessEqual(len(item["title"]), 240 + 3)
+        self.assertTrue(item["title"].endswith("..."))
+
+    def test_title_without_spaces_cannot_be_split_but_still_bounded(self):
+        # 单个超长 token 没有空格可切，截断后仍必须有界且带省略号
+        xml = """<?xml version="1.0"?><rss version="2.0"><channel>
+        <item><title>%s</title><link>https://mock.test/token</link></item>
+        </channel></rss>""" % ("A" * 5000)
+        item = server.parse_feed(xml.encode("utf-8"), self.source, FIXED_NOW)[0]
+        self.assertLessEqual(len(item["title"]), 240 + 3)
+        self.assertTrue(item["title"].endswith("..."))
+
+    def test_title_at_the_limit_is_kept_verbatim(self):
+        title = "B" * 240
+        xml = f"""<?xml version="1.0"?><rss version="2.0"><channel>
+        <item><title>{title}</title><link>https://mock.test/exact</link></item>
+        </channel></rss>"""
+        item = server.parse_feed(xml.encode("utf-8"), self.source, FIXED_NOW)[0]
+        self.assertEqual(item["title"], title)
+
+    def test_overlong_summary_is_truncated(self):
+        xml = """<?xml version="1.0"?><rss version="2.0"><channel>
+        <item><title>Summary</title><link>https://mock.test/summary</link>
+        <description>%s</description></item>
+        </channel></rss>""" % ("word " * 4000)
+        item = server.parse_feed(xml.encode("utf-8"), self.source, FIXED_NOW)[0]
+        self.assertLessEqual(len(item["summary"]), server.MAX_SUMMARY + 3)
+
+    def test_malformed_feed_is_isolated_by_the_aggregator(self):
+        fetcher = FakeFetcher({"https://mock.test/rss.xml": MALFORMED_XML,
+                               "https://mock.test/atom.xml": ATOM_SAMPLE.encode("utf-8")})
+        aggregator = server.Aggregator(
+            db_path=os.path.join(tempfile.mkdtemp(prefix="ai-pulse-boundary-"), "b.db"),
+            sources=[dict(source) for source in TEST_SOURCES[:2]],
+            fetcher=fetcher,
+        )
+        try:
+            summary = aggregator.refresh(now=FIXED_NOW)
+            self.assertEqual(summary["outcome"], "partial")
+            self.assertEqual(summary["ok"], 1)
+            self.assertEqual(summary["errors_count"], 1)
+            self.assertEqual(aggregator.count_items(), 2)
+        finally:
+            shutil.rmtree(os.path.dirname(aggregator.db_path), ignore_errors=True)
+
+
+# ---------------------------------------------------------------------------
+# OPML 导出
+# ---------------------------------------------------------------------------
+
+
+class OpmlExportTests(unittest.TestCase):
+    def parse(self, text):
+        return ET.fromstring(text.encode("utf-8"))
+
+    def test_builtin_sources_produce_a_valid_opml_document(self):
+        text = server.build_opml(server.BUILTIN_SOURCES, now=FIXED_NOW)
+        self.assertTrue(text.startswith('<?xml version="1.0" encoding="UTF-8"?>'))
+        root = self.parse(text)
+        self.assertEqual(server._local_name(root.tag), "opml")
+        self.assertEqual(root.get("version"), "2.0")
+        head = [child for child in root if server._local_name(child.tag) == "head"][0]
+        self.assertEqual(server._child_text(head, "title"), "AI Pulse 订阅源")
+        self.assertEqual(server._child_text(head, "dateCreated"), server.to_iso(FIXED_NOW))
+
+    def test_only_real_feeds_are_exported(self):
+        root = self.parse(server.build_opml(server.BUILTIN_SOURCES, now=FIXED_NOW))
+        body = [child for child in root if server._local_name(child.tag) == "body"][0]
+        outlines = [node for node in body.iter() if server._local_name(node.tag) == "outline" and node.get("xmlUrl")]
+        exported = {node.get("xmlUrl") for node in outlines}
+        self.assertIn("https://openai.com/news/rss.xml", exported)
+        self.assertIn("https://rss.arxiv.org/rss/cs.AI", exported)
+        # HN 走 JSON API、官宣卡片没有订阅地址，导出它们只会让阅读器报错
+        self.assertNotIn(server.HN_TOP_URL, exported)
+        self.assertTrue(all(node.get("type") == "rss" for node in outlines))
+        self.assertTrue(all((node.get("text") or "").strip() for node in outlines))
+
+    def test_sources_are_grouped_by_category(self):
+        root = self.parse(server.build_opml(server.BUILTIN_SOURCES, now=FIXED_NOW))
+        body = [child for child in root if server._local_name(child.tag) == "body"][0]
+        folders = {node.get("text") for node in body}
+        self.assertIn(server.CATEGORY_LABELS["company"], folders)
+        self.assertIn(server.CATEGORY_LABELS["arxiv"], folders)
+        self.assertIn(server.CATEGORY_LABELS["blog"], folders)
+
+    def test_special_characters_stay_valid_xml(self):
+        source = {
+            "id": "tricky",
+            "name": 'Tom & "Jerry" <lab>',
+            "kind": "feed",
+            "category": "custom",
+            "url": "https://mock.test/feed.xml?a=1&b=2",
+            "site": "https://mock.test/?x=1&y=2",
+        }
+        root = self.parse(server.build_opml([source], now=FIXED_NOW))
+        node = [node for node in root.iter() if server._local_name(node.tag) == "outline" and node.get("xmlUrl")][0]
+        self.assertEqual(node.get("text"), 'Tom & "Jerry" <lab>')
+        self.assertEqual(node.get("xmlUrl"), "https://mock.test/feed.xml?a=1&b=2")
+        self.assertEqual(node.get("htmlUrl"), "https://mock.test/?x=1&y=2")
+
+    def test_empty_source_list_is_still_valid_xml(self):
+        root = self.parse(server.build_opml([], now=FIXED_NOW))
+        self.assertEqual(server._local_name(root.tag), "opml")
+        body = [child for child in root if server._local_name(child.tag) == "body"][0]
+        self.assertEqual(list(body), [])
+
+
+class OpmlHTTPTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmpdir = tempfile.mkdtemp(prefix="ai-pulse-opml-")
+        cls.aggregator = server.Aggregator(
+            db_path=os.path.join(cls.tmpdir, "opml.db"),
+            sources=[dict(source) for source in TEST_SOURCES],
+            fetcher=FakeFetcher(default_routes()),
+        )
+        cls.httpd = server.create_server("127.0.0.1", 0, aggregator=cls.aggregator)
+        cls.port = cls.httpd.server_address[1]
+        cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.base = f"http://127.0.0.1:{cls.port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+        cls.thread.join(timeout=5)
+        shutil.rmtree(cls.tmpdir, ignore_errors=True)
+
+    def test_opml_download_is_a_parseable_attachment(self):
+        with urllib.request.urlopen(self.base + "/api/export/opml", timeout=10) as response:
+            self.assertEqual(response.status, 200)
+            self.assertIn("opml", response.headers.get("Content-Type", ""))
+            self.assertIn("attachment", response.headers.get("Content-Disposition", ""))
+            self.assertIn(".opml", response.headers.get("Content-Disposition", ""))
+            payload = response.read()
+        root = ET.fromstring(payload.decode("utf-8"))
+        self.assertEqual(server._local_name(root.tag), "opml")
+        self.assertEqual(root.get("version"), "2.0")
+        urls = {node.get("xmlUrl") for node in root.iter() if node.get("xmlUrl")}
+        self.assertEqual(urls, {"https://mock.test/rss.xml", "https://mock.test/atom.xml"})
+
+
+# ---------------------------------------------------------------------------
+# 高置信共振过滤 + 批量已读
+# ---------------------------------------------------------------------------
+
+
+class ResonanceFilterTests(TempAggregatorMixin, unittest.TestCase):
+    def setUp(self):
+        routes = default_routes()
+        routes[ARXIV_SOURCE["url"]] = ARXIV_SAMPLE.encode("utf-8")
+        self.aggregator = self.make_aggregator(
+            fetcher=FakeFetcher(routes),
+            sources=[dict(source) for source in TEST_SOURCES] + [dict(ARXIV_SOURCE)],
+        )
+        self.aggregator.refresh(now=FIXED_NOW)
+        self.resonance = self.aggregator.resonance(hours=0, now=FIXED_NOW)
+
+    def test_topic_names_follow_the_level_threshold(self):
+        self.assertEqual(
+            self.aggregator.resonance_topic_names(min_level=3, now=FIXED_NOW),
+            [entry["topic"] for entry in self.resonance["topics"] if entry["level"] == 3],
+        )
+        self.assertEqual(
+            self.aggregator.resonance_topic_names(min_level=2, now=FIXED_NOW),
+            [entry["topic"] for entry in self.resonance["topics"] if entry["level"] >= 2],
+        )
+        self.assertTrue(set(self.aggregator.resonance_topic_names(min_level=3, now=FIXED_NOW))
+                        .issubset(set(self.aggregator.resonance_topic_names(min_level=2, now=FIXED_NOW))))
+
+    def test_topics_any_is_an_or_filter(self):
+        names = self.aggregator.resonance_topic_names(min_level=2, now=FIXED_NOW)
+        self.assertTrue(names)
+        combined = self.aggregator.query_items(topics_any=names, limit=400)
+        expected = {
+            item["guid"]
+            for item in self.aggregator.query_items(limit=400)
+            if any(server.matches_topic(item["title"], name) for name in names)
+        }
+        self.assertEqual({item["guid"] for item in combined}, expected)
+
+    def test_topics_any_empty_list_matches_nothing(self):
+        self.assertEqual(self.aggregator.query_items(topics_any=[], limit=400), [])
+
+    def test_topics_any_composes_with_other_filters(self):
+        names = self.aggregator.resonance_topic_names(min_level=2, now=FIXED_NOW)
+        filtered = self.aggregator.query_items(topics_any=names, category="company", limit=400)
+        self.assertTrue(filtered)
+        self.assertTrue(all(item["category"] == "company" for item in filtered))
+
+    def test_high_confidence_items_are_a_subset_of_all_items(self):
+        names = self.aggregator.resonance_topic_names(min_level=2, now=FIXED_NOW)
+        every = {item["guid"] for item in self.aggregator.query_items(limit=400)}
+        hot = {item["guid"] for item in self.aggregator.query_items(topics_any=names, limit=400)}
+        self.assertTrue(hot)
+        self.assertTrue(hot.issubset(every))
+
+    def test_single_layer_only_items_are_excluded(self):
+        names = self.aggregator.resonance_topic_names(min_level=2, now=FIXED_NOW)
+        for item in self.aggregator.query_items(topics_any=names, limit=400):
+            self.assertTrue(any(server.matches_topic(item["title"], name) for name in names))
+
+
+class ResonanceFilterHTTPTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmpdir = tempfile.mkdtemp(prefix="ai-pulse-resfilter-")
+        routes = default_routes()
+        routes[ARXIV_SOURCE["url"]] = ARXIV_SAMPLE.encode("utf-8")
+        cls.aggregator = server.Aggregator(
+            db_path=os.path.join(cls.tmpdir, "res.db"),
+            sources=[dict(source) for source in TEST_SOURCES] + [dict(ARXIV_SOURCE)],
+            fetcher=FakeFetcher(routes),
+        )
+        cls.aggregator.refresh(now=FIXED_NOW)
+        cls.httpd = server.create_server("127.0.0.1", 0, aggregator=cls.aggregator)
+        cls.port = cls.httpd.server_address[1]
+        cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.base = f"http://127.0.0.1:{cls.port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+        cls.thread.join(timeout=5)
+        shutil.rmtree(cls.tmpdir, ignore_errors=True)
+
+    def get_json(self, path):
+        with urllib.request.urlopen(self.base + path, timeout=10) as response:
+            return json.loads(response.read().decode("utf-8"))
+
+    def test_resonance_min_echoes_the_threshold(self):
+        self.assertEqual(self.get_json("/api/items?limit=200")["resonance_min"], 0)
+        self.assertEqual(self.get_json("/api/items?limit=200&resonance_min=2")["resonance_min"], 2)
+
+    def test_resonance_min_filters_to_high_confidence_items_only(self):
+        names = self.aggregator.resonance_topic_names(min_level=2, now=FIXED_NOW)
+        data = self.get_json("/api/items?limit=200&resonance_min=2")
+        self.assertGreater(data["count"], 0)
+        for item in data["items"]:
+            self.assertTrue(any(server.matches_topic(item["title"], name) for name in names), item["title"])
+
+    def test_higher_threshold_never_returns_more(self):
+        two = self.get_json("/api/items?limit=200&resonance_min=2")
+        three = self.get_json("/api/items?limit=200&resonance_min=3")
+        self.assertLessEqual(three["count"], two["count"])
+        self.assertLessEqual(
+            {item["guid"] for item in three["items"]},
+            {item["guid"] for item in two["items"]},
+        )
+
+    def test_resonance_min_zero_is_a_no_op(self):
+        plain = self.get_json("/api/items?limit=200")
+        zero = self.get_json("/api/items?limit=200&resonance_min=0")
+        self.assertEqual(plain["count"], zero["count"])
+
+
+class BulkStateTests(TempAggregatorMixin, unittest.TestCase):
+    def setUp(self):
+        self.aggregator = self.make_aggregator()
+        self.aggregator.refresh(now=FIXED_NOW)
+        self.items = self.aggregator.query_items(limit=50)
+
+    def test_bulk_marks_every_guid_as_read(self):
+        entries = [{"guid": item["guid"], "read": True} for item in self.items]
+        result = self.aggregator.set_states(entries)
+        self.assertEqual(result["updated"], len(self.items))
+        self.assertEqual(len(self.aggregator.query_items(unread_only=True, limit=400)), 0)
+
+    def test_bulk_leaves_favorite_untouched_when_omitted(self):
+        guid = self.items[0]["guid"]
+        self.aggregator.set_state(guid, favorite=True)
+        self.aggregator.set_states([{"guid": guid, "read": True}])
+        stored = {item["guid"]: item for item in self.aggregator.query_items(limit=50)}[guid]
+        self.assertTrue(stored["is_read"])
+        self.assertTrue(stored["is_favorite"])
+
+    def test_bulk_can_set_favorite_only(self):
+        guid = self.items[0]["guid"]
+        self.aggregator.set_states([{"guid": guid, "favorite": True}])
+        stored = {item["guid"]: item for item in self.aggregator.query_items(limit=50)}[guid]
+        self.assertFalse(stored["is_read"])
+        self.assertTrue(stored["is_favorite"])
+
+    def test_bulk_rejects_invalid_payloads_without_writing(self):
+        guid = self.items[0]["guid"]
+        invalid = [
+            None,
+            [],
+            {},
+            [{"read": True}],
+            [{"guid": "   ", "read": True}],
+            [{"guid": guid, "read": "yes"}],
+            [{"guid": guid, "favorite": 1}],
+            ["not-an-object"],
+            [{"guid": guid, "read": True}] * (server.BULK_STATE_MAX + 1),
+        ]
+        for payload in invalid:
+            with self.assertRaises(ValueError):
+                self.aggregator.set_states(payload)
+        self.assertFalse(any(item["is_read"] for item in self.aggregator.query_items(limit=50)))
+
+    def test_bulk_accepts_the_maximum_batch(self):
+        entries = [{"guid": item["guid"], "read": True} for item in self.items]
+        self.assertEqual(self.aggregator.set_states(entries)["updated"], len(entries))
+
+
+class BulkStateHTTPTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmpdir = tempfile.mkdtemp(prefix="ai-pulse-bulk-")
+        cls.aggregator = server.Aggregator(
+            db_path=os.path.join(cls.tmpdir, "bulk.db"),
+            sources=[dict(source) for source in TEST_SOURCES],
+            fetcher=FakeFetcher(default_routes()),
+        )
+        cls.aggregator.refresh(now=FIXED_NOW)
+        cls.httpd = server.create_server("127.0.0.1", 0, aggregator=cls.aggregator)
+        cls.port = cls.httpd.server_address[1]
+        cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.base = f"http://127.0.0.1:{cls.port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+        cls.thread.join(timeout=5)
+        shutil.rmtree(cls.tmpdir, ignore_errors=True)
+
+    def call(self, path, body):
+        request = urllib.request.Request(
+            self.base + path,
+            data=json.dumps(body).encode("utf-8"),
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=10) as response:
+                return response.status, json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            try:
+                return exc.code, json.loads(exc.read().decode("utf-8"))
+            finally:
+                exc.close()
+
+    def unread_count(self):
+        with urllib.request.urlopen(self.base + "/api/items?unread=1&limit=400", timeout=10) as response:
+            return json.loads(response.read().decode("utf-8"))["count"]
+
+    def test_bulk_endpoint_marks_a_whole_page_as_read(self):
+        with urllib.request.urlopen(self.base + "/api/items?limit=400", timeout=10) as response:
+            items = json.loads(response.read().decode("utf-8"))["items"]
+        before = self.unread_count()
+        status, payload = self.call("/api/state/bulk", {"items": [{"guid": item["guid"], "read": True} for item in items]})
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["updated"], len(items))
+        self.assertEqual(self.unread_count(), before - len(items))
+
+    def test_bulk_endpoint_rejects_bad_payloads(self):
+        for body in ({}, {"items": []}, {"items": [{"read": True}]}, {"items": "nope"}):
+            status, payload = self.call("/api/state/bulk", body)
+            self.assertEqual(status, 400, body)
+            self.assertIn("error", payload)
+
+
+# ---------------------------------------------------------------------------
+# 收藏 / 已读备份（严格结构校验 + 容错）
+# ---------------------------------------------------------------------------
+
+
+class MarksBackupTests(TempAggregatorMixin, unittest.TestCase):
+    def setUp(self):
+        self.aggregator = self.make_aggregator()
+        self.aggregator.refresh(now=FIXED_NOW)
+        self.items = self.aggregator.query_items(limit=50)
+
+    def test_export_round_trips_through_import(self):
+        self.aggregator.set_state(self.items[0]["guid"], read=True, favorite=True)
+        self.aggregator.set_state(self.items[1]["guid"], read=True)
+        backup = self.aggregator.export_marks()
+        self.assertEqual(backup["schema"], server.MARKS_BACKUP_SCHEMA)
+        self.assertEqual(backup["marks"][self.items[0]["guid"]], {"read": True, "favorite": True})
+        self.assertEqual(backup["marks"][self.items[1]["guid"]], {"read": True, "favorite": False})
+
+        fresh = self.make_aggregator()
+        fresh.refresh(now=FIXED_NOW)
+        result = fresh.import_marks(backup)
+        self.assertEqual(result["imported"], len(backup["marks"]))
+        restored = {item["guid"]: item for item in fresh.query_items(limit=50)}
+        self.assertTrue(restored[self.items[0]["guid"]]["is_read"])
+        self.assertTrue(restored[self.items[0]["guid"]]["is_favorite"])
+        self.assertTrue(restored[self.items[1]["guid"]]["is_read"])
+        self.assertFalse(restored[self.items[1]["guid"]]["is_favorite"])
+
+    def test_export_is_empty_but_valid_without_any_state(self):
+        backup = self.aggregator.export_marks()
+        self.assertEqual(backup["marks"], {})
+        self.assertEqual(server.validate_marks_backup(backup), {})
+
+    def test_validator_accepts_only_the_documented_shape(self):
+        payload = {"schema": server.MARKS_BACKUP_SCHEMA, "marks": {"https://a.test/1": {"read": True, "favorite": False}}}
+        self.assertEqual(
+            server.validate_marks_backup(payload),
+            {"https://a.test/1": {"read": True, "favorite": False}},
+        )
+
+    def test_validator_rejects_malformed_payloads(self):
+        valid_entry = {"read": True, "favorite": False}
+        broken = [
+            None,
+            [],
+            "backup",
+            {},
+            {"schema": "ai-pulse-marks/0", "marks": {}},
+            {"schema": server.MARKS_BACKUP_SCHEMA},
+            {"schema": server.MARKS_BACKUP_SCHEMA, "marks": []},
+            {"schema": server.MARKS_BACKUP_SCHEMA, "marks": "none"},
+            {"schema": server.MARKS_BACKUP_SCHEMA, "marks": {"https://a.test/1": None}},
+            {"schema": server.MARKS_BACKUP_SCHEMA, "marks": {"https://a.test/1": []}},
+            {"schema": server.MARKS_BACKUP_SCHEMA, "marks": {"https://a.test/1": {"read": 1, "favorite": 0}}},
+            {"schema": server.MARKS_BACKUP_SCHEMA, "marks": {"https://a.test/1": {"read": "true", "favorite": False}}},
+            {"schema": server.MARKS_BACKUP_SCHEMA, "marks": {"https://a.test/1": {"read": True}}},
+            {"schema": server.MARKS_BACKUP_SCHEMA, "marks": {"   ": valid_entry}},
+            {"schema": server.MARKS_BACKUP_SCHEMA, "marks": {f"https://a.test/{i}": valid_entry
+                                                             for i in range(server.MARKS_BACKUP_MAX_ENTRIES + 1)}},
+        ]
+        for payload in broken:
+            with self.assertRaises(ValueError):
+                server.validate_marks_backup(payload)
+
+    def test_import_rejects_malformed_payloads_and_keeps_state(self):
+        self.aggregator.set_state(self.items[0]["guid"], read=True, favorite=True)
+        before = {item["guid"]: (item["is_read"], item["is_favorite"])
+                  for item in self.aggregator.query_items(limit=50)}
+        for payload in (
+            {"schema": "wrong", "marks": {}},
+            {"schema": server.MARKS_BACKUP_SCHEMA, "marks": {"https://a.test/x": {"read": "yes", "favorite": False}}},
+            None,
+            [],
+        ):
+            with self.assertRaises(ValueError):
+                self.aggregator.import_marks(payload)
+        after = {item["guid"]: (item["is_read"], item["is_favorite"])
+                 for item in self.aggregator.query_items(limit=50)}
+        self.assertEqual(before, after)
+
+    def test_import_is_atomic_when_one_entry_is_broken(self):
+        payload = {
+            "schema": server.MARKS_BACKUP_SCHEMA,
+            "marks": {
+                self.items[0]["guid"]: {"read": True, "favorite": True},
+                self.items[1]["guid"]: {"read": "nope", "favorite": False},
+            },
+        }
+        with self.assertRaises(ValueError):
+            self.aggregator.import_marks(payload)
+        self.assertFalse(any(item["is_read"] for item in self.aggregator.query_items(limit=50)))
+
+
+class MarksBackupHTTPTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmpdir = tempfile.mkdtemp(prefix="ai-pulse-backup-")
+        cls.aggregator = server.Aggregator(
+            db_path=os.path.join(cls.tmpdir, "backup.db"),
+            sources=[dict(source) for source in TEST_SOURCES],
+            fetcher=FakeFetcher(default_routes()),
+        )
+        cls.aggregator.refresh(now=FIXED_NOW)
+        cls.httpd = server.create_server("127.0.0.1", 0, aggregator=cls.aggregator)
+        cls.port = cls.httpd.server_address[1]
+        cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.base = f"http://127.0.0.1:{cls.port}"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+        cls.thread.join(timeout=5)
+        shutil.rmtree(cls.tmpdir, ignore_errors=True)
+
+    def post(self, path, raw):
+        data = raw if isinstance(raw, bytes) else json.dumps(raw).encode("utf-8")
+        request = urllib.request.Request(
+            self.base + path,
+            data=data,
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=10) as response:
+                return response.status, json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            try:
+                return exc.code, json.loads(exc.read().decode("utf-8"))
+            finally:
+                exc.close()
+
+    def test_backup_download_is_a_valid_document(self):
+        with urllib.request.urlopen(self.base + "/api/export/marks.json", timeout=10) as response:
+            self.assertEqual(response.status, 200)
+            self.assertIn("attachment", response.headers.get("Content-Disposition", ""))
+            payload = json.loads(response.read().decode("utf-8"))
+        self.assertEqual(payload["schema"], server.MARKS_BACKUP_SCHEMA)
+        self.assertIsInstance(payload["marks"], dict)
+
+    def test_import_accepts_a_downloaded_backup(self):
+        with urllib.request.urlopen(self.base + "/api/items?limit=2", timeout=10) as response:
+            items = json.loads(response.read().decode("utf-8"))["items"]
+        backup = {
+            "schema": server.MARKS_BACKUP_SCHEMA,
+            "marks": {items[0]["guid"]: {"read": True, "favorite": True}},
+        }
+        status, payload = self.post("/api/state/import", backup)
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["imported"], 1)
+
+        with urllib.request.urlopen(self.base + "/api/items?favorite=1", timeout=10) as response:
+            favourites = json.loads(response.read().decode("utf-8"))["items"]
+        self.assertTrue(any(item["guid"] == items[0]["guid"] for item in favourites))
+
+    def test_import_rejects_broken_backups(self):
+        for raw in (
+            b"not json at all",
+            b"[]",
+            b"{}",
+            json.dumps({"schema": "ai-pulse-marks/0", "marks": {}}).encode("utf-8"),
+            json.dumps({"schema": server.MARKS_BACKUP_SCHEMA,
+                        "marks": {"https://a.test/x": {"read": 1, "favorite": 0}}}).encode("utf-8"),
+        ):
+            status, payload = self.post("/api/state/import", raw)
+            self.assertEqual(status, 400, raw)
+            self.assertIn("error", payload)
+
+
+# ---------------------------------------------------------------------------
+# 前端新能力契约
+# ---------------------------------------------------------------------------
+
+
+class FrontendUpgradeContractTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.public_dir = os.path.join(PROJECT_ROOT, "public")
+        cls.index_html = cls.read("index.html")
+        cls.styles_css = cls.read("styles.css")
+        cls.app_js = cls.read("app.js")
+        cls.server_py = cls.read("server.py", base=PROJECT_ROOT)
+
+    @classmethod
+    def read(cls, name, base=None):
+        with open(os.path.join(base or cls.public_dir, name), "r", encoding="utf-8") as handle:
+            return handle.read()
+
+    def test_resonance_filter_toggle_contract(self):
+        self.assertIn('id="resonance-toggle"', self.index_html)
+        self.assertIn("仅看高置信共振", self.index_html)
+        self.assertIn('byId("resonance-toggle").addEventListener("change"', self.app_js)
+        self.assertIn('params.push("resonance_min=" + HIGH_CONFIDENCE_LEVEL)', self.app_js)
+        self.assertIn("resonanceOnly", self.app_js)
+
+    def test_mark_all_read_contract(self):
+        self.assertIn('id="btn-mark-all-read"', self.index_html)
+        self.assertIn("本页全部标为已读", self.index_html)
+        self.assertIn("function markAllRead", self.app_js)
+        self.assertIn("function applyMarks", self.app_js)
+        self.assertIn('apiPost("/api/state/bulk"', self.app_js)
+
+    def test_mark_all_read_is_local_only_in_static_mode(self):
+        segment = self.app_js.split("function applyMarks", 1)[1].split("function markAllRead", 1)[0]
+        self.assertIn('state.mode === "static"', segment)
+        self.assertLess(segment.index('state.mode === "static"'), segment.index('apiPost("/api/state/bulk"'))
+
+    def test_opml_export_contract(self):
+        self.assertIn('id="btn-export-opml"', self.index_html)
+        self.assertIn("function buildOpml", self.app_js)
+        self.assertIn("function exportOpml", self.app_js)
+        self.assertIn("function escapeXml", self.app_js)
+        self.assertIn('<opml version="2.0">', self.app_js)
+        self.assertIn('source.kind !== "feed"', self.app_js)
+        self.assertIn(".opml", self.app_js)
+        self.assertIn('byId("btn-export-opml").addEventListener("click", exportOpml)', self.app_js)
+
+    def test_backup_contract(self):
+        for element_id in ("btn-export-backup", "btn-import-backup", "backup-file"):
+            self.assertIn(f'id="{element_id}"', self.index_html, element_id)
+        self.assertIn("function buildBackup", self.app_js)
+        self.assertIn("function parseBackup", self.app_js)
+        self.assertIn("function importBackupFile", self.app_js)
+        self.assertIn("function applyBackup", self.app_js)
+        self.assertIn("FileReader", self.app_js)
+        self.assertIn('apiPost("/api/state/import"', self.app_js)
+        self.assertIn("/api/export/marks.json", self.app_js)
+
+    def test_backup_schema_matches_the_server(self):
+        self.assertIn(f'MARKS_BACKUP_SCHEMA = "{server.MARKS_BACKUP_SCHEMA}"', self.server_py)
+        self.assertIn(f'var BACKUP_SCHEMA = "{server.MARKS_BACKUP_SCHEMA}"', self.app_js)
+        self.assertIn(f'var BACKUP_MAX_ENTRIES = {server.MARKS_BACKUP_MAX_ENTRIES};', self.app_js)
+
+    def test_backup_validation_is_strict_in_the_frontend_too(self):
+        parse = self.app_js.split("function parseBackup", 1)[1].split("function applyBackup", 1)[0]
+        for token in ("JSON.parse", "Array.isArray", "typeof entry.read !== \"boolean\"",
+                      "typeof entry.favorite !== \"boolean\"", "throw new Error"):
+            self.assertIn(token, parse, token)
+
+    def test_backup_restore_is_local_only_in_static_mode(self):
+        segment = self.app_js.split("function applyBackup", 1)[1].split("function importBackupFile", 1)[0]
+        self.assertIn('state.mode === "static"', segment)
+        self.assertLess(segment.index('state.mode === "static"'), segment.index('apiPost("/api/state/import"'))
+
+    def test_new_controls_keep_the_zero_cdn_and_no_innerhtml_contract(self):
+        for name, content in (("index.html", self.index_html), ("app.js", self.app_js)):
+            for forbidden in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"):
+                self.assertNotIn(forbidden, content, f"{name}: {forbidden}")
+        scrubbed = self.app_js.replace("http://www.w3.org/2000/svg", "")
+        self.assertIsNone(re.search(r"https?://", scrubbed))
+
+    def test_data_panel_styles_exist(self):
+        for token in (".data-actions", ".data-hint", ".visually-hidden"):
+            self.assertIn(token, self.styles_css, token)
+
+
+class CompetitiveAuditDocTests(unittest.TestCase):
+    def read(self, name):
+        with open(os.path.join(PROJECT_ROOT, name), "r", encoding="utf-8") as handle:
+            return handle.read()
+
+    def test_audit_document_covers_competitors_and_pain_points(self):
+        path = os.path.join(PROJECT_ROOT, "docs", "COMPETITIVE_AUDIT.md")
+        self.assertTrue(os.path.isfile(path), path)
+        content = self.read(os.path.join("docs", "COMPETITIVE_AUDIT.md"))
+        for token in ("TrendRadar", "RSSHub", "TLDR", "Hacker News", "跨源共振", "OPML", "高置信"):
+            self.assertIn(token, content, token)
+
+    def test_readme_is_a_cover_page_with_the_public_url(self):
+        readme = self.read("README.md")
+        self.assertIn("https://2687386380-afk.github.io/ai-pulse/", readme)
+        self.assertIn("2 步本地运行", readme)
+        self.assertIn("python server.py", readme)
+
+    def test_readme_compares_against_competitors(self):
+        readme = self.read("README.md")
+        for token in ("TrendRadar", "RSSHub", "TLDR AI", "跨源共振", "OPML"):
+            self.assertIn(token, readme, token)
+
+    def test_readme_documents_the_new_capabilities(self):
+        readme = self.read("README.md")
+        for token in ("仅看高置信共振", "本页全部标为已读", "/api/export/opml",
+                      "/api/export/marks.json", "/api/state/bulk", "/api/state/import",
+                      "ai-pulse-marks/1", "docs/COMPETITIVE_AUDIT.md"):
+            self.assertIn(token, readme, token)
 
 
 if __name__ == "__main__":
