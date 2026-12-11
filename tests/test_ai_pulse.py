@@ -2998,5 +2998,311 @@ class CompetitiveAuditDocTests(unittest.TestCase):
             self.assertIn(token, readme, token)
 
 
+# ---------------------------------------------------------------------------
+# 一线 Builders 信源 / Agent Skill / llms.txt
+# ---------------------------------------------------------------------------
+
+BUILDER_FEED_SAMPLE = """<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <channel>
+    <title>Builder Lab</title>
+    <link>https://builder.test/</link>
+    <item>
+      <title>How we ship agent evals in production</title>
+      <link>https://builder.test/posts/agent-evals</link>
+      <description><![CDATA[<p>Notes from a real <b>agent</b> eval pipeline.</p>]]></description>
+      <pubDate>Thu, 10 Dec 2026 09:00:00 GMT</pubDate>
+      <dc:creator>Builder</dc:creator>
+    </item>
+  </channel>
+</rss>
+"""
+
+
+class BuilderSourceTests(unittest.TestCase):
+    """新增的一线 Builder 信源：注册、前端可见性与解析契约。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.builders = [
+            source for source in server.BUILTIN_SOURCES if source.get("category") == "builders"
+        ]
+
+    def read_public(self, name):
+        with open(os.path.join(PROJECT_ROOT, "public", name), "r", encoding="utf-8") as handle:
+            return handle.read()
+
+    def test_verified_builder_feeds_are_registered(self):
+        self.assertGreaterEqual(len(self.builders), 3)
+        self.assertLessEqual(len(self.builders), 5)
+        urls = {source["url"] for source in self.builders}
+        for url in (
+            "https://www.latent.space/feed",
+            "https://lilianweng.github.io/index.xml",
+            "https://magazine.sebastianraschka.com/feed",
+            "https://eugeneyan.com/rss/",
+            "https://www.interconnects.ai/feed",
+        ):
+            self.assertIn(url, urls, url)
+
+        ids = [source["id"] for source in self.builders]
+        self.assertEqual(len(ids), len(set(ids)))
+        for source in self.builders:
+            self.assertEqual(source["kind"], "feed")
+            self.assertRegex(source["url"], r"^https://")
+            self.assertRegex(source["site"], r"^https://")
+            self.assertTrue(source["name"])
+
+    def test_builder_category_is_labelled_in_server_and_frontend(self):
+        self.assertIn("builders", server.CATEGORY_LABELS)
+        label = server.CATEGORY_LABELS["builders"]
+        self.assertIn(f'builders: "{label}"', self.read_public("app.js"))
+        self.assertIn(".badge-builders", self.read_public("styles.css"))
+
+    def test_builder_feed_is_parsed_with_its_own_attribution(self):
+        source = self.builders[0]
+        items = server.parse_feed(BUILDER_FEED_SAMPLE.encode("utf-8"), source, FIXED_NOW)
+        self.assertEqual(len(items), 1)
+        item = items[0]
+        self.assertEqual(item["title"], "How we ship agent evals in production")
+        self.assertEqual(item["category"], "builders")
+        self.assertEqual(item["source_id"], source["id"])
+        self.assertEqual(item["source_name"], source["name"])
+        self.assertEqual(item["link"], "https://builder.test/posts/agent-evals")
+        self.assertEqual(
+            item["published_ts"], server.parse_timestamp("Thu, 10 Dec 2026 09:00:00 GMT")
+        )
+        self.assertNotIn("<b>", item["summary"])
+
+    def test_builder_items_never_create_a_resonance_layer(self):
+        items = [make_item("Agent eval pipeline", "builders", published_ts=FIXED_NOW)]
+        result = server.compute_resonance(items, now=FIXED_NOW)
+        self.assertEqual([layer["key"] for layer in result["layers"]], ["company", "hn", "arxiv"])
+        self.assertEqual(result["topics"], [])
+        self.assertEqual(result["summary"]["triple"], 0)
+        self.assertEqual(result["summary"]["double"], 0)
+
+    def test_briefing_has_a_builder_section(self):
+        tmpdir = tempfile.mkdtemp(prefix="ai-pulse-builders-")
+        self.addCleanup(shutil.rmtree, tmpdir, ignore_errors=True)
+        source = dict(self.builders[0], url="https://mock.test/builders.xml")
+        aggregator = server.Aggregator(
+            db_path=os.path.join(tmpdir, "test.db"),
+            sources=[source],
+            fetcher=FakeFetcher({"https://mock.test/builders.xml": BUILDER_FEED_SAMPLE.encode("utf-8")}),
+        )
+        aggregator.refresh(now=FIXED_NOW)
+        markdown = aggregator.briefing_markdown(hours=0)
+        self.assertIn(f"## {server.CATEGORY_LABELS['builders']}", markdown)
+        self.assertIn("How we ship agent evals in production", markdown)
+
+
+class AgentSkillTests(unittest.TestCase):
+    """skills/ai-pulse/SKILL.md 必须符合 agentskills 开放规范。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.directory = os.path.join(PROJECT_ROOT, "skills", "ai-pulse")
+        cls.path = os.path.join(cls.directory, "SKILL.md")
+        with open(cls.path, "r", encoding="utf-8") as handle:
+            cls.content = handle.read()
+
+    def parse(self):
+        match = re.match(r"^---\n(.*?)\n---\n(.*)$", self.content, re.DOTALL)
+        self.assertIsNotNone(match, "SKILL.md 必须以 YAML frontmatter 开头")
+        fields = {}
+        for line in match.group(1).splitlines():
+            if not line.strip():
+                continue
+            key, _, value = line.partition(":")
+            fields[key.strip()] = value.strip()
+        return fields, match.group(2)
+
+    def test_skill_file_lives_in_a_matching_directory(self):
+        self.assertTrue(os.path.isfile(self.path), self.path)
+        self.assertEqual(os.path.basename(self.directory), "ai-pulse")
+
+    def test_frontmatter_declares_name_and_description(self):
+        fields, _ = self.parse()
+        self.assertEqual(fields.get("name"), "ai-pulse")
+        self.assertRegex(fields["name"], r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+        self.assertLessEqual(len(fields["name"]), 64)
+
+        description = fields.get("description", "")
+        self.assertTrue(description)
+        self.assertLessEqual(len(description), 1024)
+        self.assertTrue(
+            any(trigger in description for trigger in ("要闻", "简报", "情报", "热点")),
+            "description 必须写清触发时机",
+        )
+        self.assertEqual(
+            set(fields) - {"name", "description", "license", "allowed-tools", "metadata"},
+            set(),
+            "frontmatter 含有规范外的字段",
+        )
+
+    def test_body_teaches_agents_how_to_consume_the_snapshot(self):
+        _, body = self.parse()
+        self.assertIn("https://2687386380-afk.github.io/ai-pulse/data/snapshot.json", body)
+        self.assertIn("llms.txt", body)
+        self.assertIn("curl -sL", body)
+        for token in ("官宣", "社区", "论文", "builders", "generated_at", "编造"):
+            self.assertIn(token, body, token)
+
+    def test_skill_has_no_hardcoded_machine_paths(self):
+        pattern = re.compile(r"[A-Za-z]:[\\/]{1,2}(Users|Windows|msys64)", re.IGNORECASE)
+        self.assertIsNone(pattern.search(self.content))
+
+
+class LlmsTxtExportTests(unittest.TestCase):
+    """scripts/export_snapshot.py 每次导出快照时必须同步生成合规的 llms.txt。"""
+
+    @classmethod
+    def setUpClass(cls):
+        path = os.path.join(PROJECT_ROOT, "scripts", "export_snapshot.py")
+        spec = importlib.util.spec_from_file_location("ai_pulse_export_snapshot_llms", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        cls.module = module
+
+    def setUp(self):
+        self.tmpdir = tempfile.mkdtemp(prefix="ai-pulse-llms-")
+        self.addCleanup(shutil.rmtree, self.tmpdir, ignore_errors=True)
+        self.output = os.path.join(self.tmpdir, "public", "data", "snapshot.json")
+        self.llms = os.path.join(self.tmpdir, "public", "llms.txt")
+
+    def run_export(self, **kwargs):
+        params = {
+            "output": self.output,
+            "sources": [dict(source) for source in TEST_SOURCES],
+            "fetcher": FakeFetcher(default_routes()),
+            "now": FIXED_NOW,
+        }
+        params.update(kwargs)
+        return self.module.export(**params)
+
+    def read(self, path):
+        with open(path, "r", encoding="utf-8") as handle:
+            return handle.read()
+
+    def test_default_path_is_the_site_root(self):
+        self.assertEqual(
+            os.path.normpath(self.module.default_llms_path(self.module.DEFAULT_OUTPUT)),
+            os.path.normpath(os.path.join(PROJECT_ROOT, "public", "llms.txt")),
+        )
+        self.assertEqual(
+            os.path.basename(self.module.default_llms_path(os.path.join(PROJECT_ROOT, "out.json"))),
+            "llms.txt",
+        )
+
+    def test_export_writes_llms_txt_atomically(self):
+        result = self.run_export()
+        self.assertEqual(os.path.normpath(result["llms_path"]), os.path.normpath(self.llms))
+        self.assertTrue(os.path.isfile(self.llms))
+        self.assertFalse(os.path.exists(self.llms + ".tmp"))
+        self.assertEqual(os.listdir(os.path.dirname(self.output)), ["snapshot.json"])
+
+    def test_document_follows_the_llmstxt_structure(self):
+        self.run_export()
+        text = self.read(self.llms)
+        lines = text.splitlines()
+
+        self.assertEqual(lines[0], "# AI Pulse")
+        self.assertTrue(any(line.startswith("> ") for line in lines[:6]))
+        self.assertGreaterEqual(len([line for line in lines if line.startswith("## ")]), 2)
+
+        entries = [line for line in lines if line.startswith("- ")]
+        self.assertTrue(entries)
+        for entry in entries:
+            self.assertRegex(entry, r"^- \[[^\]]+\]\(")
+            self.assertRegex(entry, r"\): .+")
+            self.assertIn("https://", entry)
+
+        self.assertIn(self.module.SNAPSHOT_URL, text)
+        self.assertIn("SKILL.md", text)
+        self.assertIn(self.module.SKILL_URL, text)
+
+        with open(self.output, "r", encoding="utf-8") as handle:
+            snapshot = json.load(handle)
+        top_topic = snapshot["resonance"]["topics"][0]["topic"]
+        self.assertIn(top_topic, text)
+        self.assertIn(snapshot["generated_at"], text)
+
+    def test_document_carries_no_private_data(self):
+        self.run_export()
+        text = self.read(self.llms)
+        for token in ("is_read", "is_favorite", "user_state", "private.test", "Secret agent roadmap"):
+            self.assertNotIn(token, text)
+
+    def test_document_degrades_gracefully_without_topics(self):
+        text = self.module.build_llms_txt(
+            {"generated_at": server.to_iso(FIXED_NOW), "items": [], "sources": [], "resonance": {"topics": []}}
+        )
+        self.assertTrue(text.startswith("# AI Pulse"))
+        self.assertIn("暂无共振话题", text)
+
+    def test_links_with_parentheses_stay_parseable(self):
+        snapshot = {
+            "generated_at": server.to_iso(FIXED_NOW),
+            "items": [],
+            "sources": [],
+            "resonance": {
+                "topics": [
+                    {
+                        "topic": "Agent (v2)",
+                        "level": 3,
+                        "level_label": "3/3 三层共振 · 高置信信号",
+                        "layers": {
+                            "company": {
+                                "count": 1,
+                                "items": [
+                                    {"title": "Weird [title]", "link": "https://builder.test/a(b)"}
+                                ],
+                            }
+                        },
+                    }
+                ]
+            },
+        }
+        text = self.module.build_llms_txt(snapshot)
+        self.assertIn("(<https://builder.test/a(b)>)", text)
+        self.assertIn("Weird (title)", text)
+
+    def test_public_entry_points_are_https_and_keyless(self):
+        self.assertTrue(self.module.SNAPSHOT_URL.startswith("https://"))
+        self.assertIn("data/snapshot.json", self.module.SNAPSHOT_URL)
+        self.assertTrue(self.module.SKILL_URL.startswith("https://"))
+        self.assertTrue(self.module.SKILL_URL.endswith("skills/ai-pulse/SKILL.md"))
+
+
+class PublicLlmsTxtTests(unittest.TestCase):
+    """已发布的 public/llms.txt 与 index.html 的 alternate 契约。"""
+
+    @classmethod
+    def setUpClass(cls):
+        with open(os.path.join(PROJECT_ROOT, "public", "llms.txt"), "r", encoding="utf-8") as handle:
+            cls.llms_txt = handle.read()
+        with open(os.path.join(PROJECT_ROOT, "public", "index.html"), "r", encoding="utf-8") as handle:
+            cls.index_html = handle.read()
+
+    def test_published_document_is_valid(self):
+        lines = self.llms_txt.splitlines()
+        self.assertEqual(lines[0], "# AI Pulse")
+        self.assertTrue(any(line.startswith("> ") for line in lines[:6]))
+        self.assertGreaterEqual(len([line for line in lines if line.startswith("## ")]), 2)
+        self.assertIn("https://2687386380-afk.github.io/ai-pulse/data/snapshot.json", self.llms_txt)
+        self.assertIn("skills/ai-pulse/SKILL.md", self.llms_txt)
+
+    def test_index_declares_the_markdown_alternate(self):
+        self.assertIn(
+            '<link rel="alternate" type="text/markdown" href="./llms.txt">', self.index_html
+        )
+
+    def test_alternate_link_stays_relative_and_offline(self):
+        head = self.index_html.split("<head>", 1)[1].split("</head>", 1)[0]
+        scrubbed = head.replace("http://www.w3.org/2000/svg", "")
+        self.assertIsNone(re.search(r"https?://", scrubbed))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

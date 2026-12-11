@@ -9,7 +9,7 @@
 [![在线访问](https://img.shields.io/badge/在线访问-2687386380--afk.github.io%2Fai--pulse-C97A10?style=for-the-badge&labelColor=111418)](https://2687386380-afk.github.io/ai-pulse/)
 [![纯标准库](https://img.shields.io/badge/后端-纯%20Python%20标准库-1D5A8A?style=for-the-badge&labelColor=111418)](https://github.com/2687386380-afk/ai-pulse)
 [![零 CDN](https://img.shields.io/badge/前端-零%20CDN%20·%20零%20innerHTML-4E5661?style=for-the-badge&labelColor=111418)](https://github.com/2687386380-afk/ai-pulse)
-[![测试](https://img.shields.io/badge/测试-236%20项全绿-C83E32?style=for-the-badge&labelColor=111418)](https://github.com/2687386380-afk/ai-pulse)
+[![测试](https://img.shields.io/badge/测试-255%20项全绿-C83E32?style=for-the-badge&labelColor=111418)](https://github.com/2687386380-afk/ai-pulse)
 
 ### 🌐 在线访问：<https://2687386380-afk.github.io/ai-pulse/>
 
@@ -113,9 +113,10 @@ python server.py --verbose                           # 打印访问与刷新日�
 ### 本地导出快照
 
 ```bash
-python scripts/export_snapshot.py                     # 写入 public/data/snapshot.json
+python scripts/export_snapshot.py                     # 写入 public/data/snapshot.json 与 public/llms.txt
 python scripts/export_snapshot.py --output out.json   # 指定输出路径
 python scripts/export_snapshot.py --limit 400         # 条目上限（默认 400）
+python scripts/export_snapshot.py --llms-output x.txt # 指定 llms.txt 输出路径
 ```
 
 全部信源不可达时脚本以非零码退出且不写盘，绝不会用空快照覆盖线上站点。
@@ -135,8 +136,15 @@ python scripts/export_snapshot.py --limit 400         # 条目上限（默认 40
 | 顶尖公司官宣 | AWS Machine Learning Blog | `https://aws.amazon.com/blogs/machine-learning/feed/` |
 | AI 博客 · 高校动态 | Simon Willison's Weblog | `https://simonwillison.net/atom/everything/` |
 | AI 博客 · 高校动态 | MIT News AI | `https://news.mit.edu/topic/mitartificial-intelligence2-rss.xml` |
+| 一线 Builders · 深度播客 | Latent Space | `https://www.latent.space/feed` |
+| 一线 Builders · 深度播客 | Lil'Log (Lilian Weng) | `https://lilianweng.github.io/index.xml` |
+| 一线 Builders · 深度播客 | Ahead of AI (Sebastian Raschka) | `https://magazine.sebastianraschka.com/feed` |
+| 一线 Builders · 深度播客 | Eugene Yan | `https://eugeneyan.com/rss/` |
+| 一线 Builders · 深度播客 | Interconnects (Nathan Lambert) | `https://www.interconnects.ai/feed` |
 | HN 最火热议 | Hacker News | `https://hacker-news.firebaseio.com/v0/topstories.json` + item API |
 | arXiv 前沿论文 | arXiv cs.AI / cs.CL / cs.SE / cs.LG | `https://rss.arxiv.org/rss/cs.AI` 等 |
+
+「一线 Builders · 深度播客」是独立于三层共振的第四类视角：一线 AI Builder 的工程博客与深度技术播客，全部为本机实测可直连、无需 API Key 的公开 RSS/Atom。它们在前端「全部动态」与信源下拉框中可见，并单独成节出现在今日简报里。
 
 Hacker News 抓取 Top Stories 前 150 条，用 AI 关键词过滤器（LLM / Agent / GPU / OpenAI / Anthropic / DeepSeek / Gemini / CUDA / 推理 / 评测 …）提取 AI 相关讨论，并保留真实 `score`（赞）与 `descendants`（评论数）。
 
@@ -193,19 +201,46 @@ AI_PULSE_EXTRA_FEEDS="My Blog|https://example.com/feed.xml;Another|https://examp
 | POST | `/api/state/bulk` | `{"items": [{"guid": "...", "read": true}]}` 批量状态（单次上限 500 条，先整体校验再落库） |
 | POST | `/api/state/import` | 恢复备份文档，结构非法返回 400 且库内状态不变 |
 
+## AI Agent 直接调用（`SKILL.md` & `llms.txt`）
+
+AI Pulse 是 Agent-Native 双栖站点：人类看前端，Agent 直接读同一份真实数据，**零 API Key、零登录、零私人数据**。
+
+- **实时 JSON 快照**：<https://2687386380-afk.github.io/ai-pulse/data/snapshot.json>（含 `items` / `sources` / `resonance` / `topics` / `briefing` / `topic_lexicon`）
+- **`llms.txt`**（遵循 [llmstxt.org](https://llmstxt.org/) 标准）：<https://2687386380-afk.github.io/ai-pulse/llms.txt>，每次导出快照时由 `scripts/export_snapshot.py` 同步原子生成，包含站点说明、快照入口、`SKILL.md` 入口与当前 Top 高置信共振话题摘要；`public/index.html` 的 `<head>` 里也声明了 `<link rel="alternate" type="text/markdown" href="./llms.txt">`。
+- **Agent Skill**：[`skills/ai-pulse/SKILL.md`](skills/ai-pulse/SKILL.md)，遵循 `agentskills/agentskills` 开放规范（YAML frontmatter `name` / `description`），教任意 Coding Agent 如何拉取快照、按三层共振（官宣 / 社区 / 论文）筛出高置信信号、补上一线 Builder 观点并生成当日简报。
+
+### 接入方式
+
+Claude Code / Cursor / Codex / Antigravity 等任意支持 Agent Skills 的 Coding Agent：把 `skills/ai-pulse/` 复制进各自的 skills 目录（目录名必须与 frontmatter 的 `name: ai-pulse` 一致），重启 Agent 后即可通过自然语言触发。
+
+```bash
+cp -r skills/ai-pulse ~/.claude/skills/ai-pulse
+```
+
+不装 Skill 也能直接用：让 Agent 读 `llms.txt` 或直接拉快照。
+
+```bash
+curl -sL https://2687386380-afk.github.io/ai-pulse/data/snapshot.json -o ai-pulse.json
+```
+
+> 快照地址可能 301 跳转到站点自定义域名，抓取时务必跟随重定向（`curl -sL`）。
+
+Agent 侧纪律写在 `SKILL.md` 里：只引用快照中真实存在的标题 / 链接 / 时间，绝不编造；先看 `generated_at` 判断时效，滞后如实说明。
+
 ## 测试
 
 ```bash
 python -m unittest discover -s tests -v
 ```
 
-测试完全离线：RSS 2.0、Atom、HN API 全部通过可注入的 fetcher 模拟，HTTP 用例在临时端口启动真实服务，覆盖解析器与边界输入（空 Feed、畸形 XML、超长标题 / 摘要截断、命名空间元素）、时间归一化、AI 话题过滤、热词统计、去重入库、单源容错、Markdown 简报导出、跨源共振三层判定（3/3、2/3、1/3 边界与空库容错）、7 天脉冲分桶统计、TLS 上下文与瞬时故障重试、单源刷新、刷新三态汇总、时间范围过滤、高置信共振过滤、批量已读、OPML 导出 XML 合法性、收藏备份容错、自定义源增删 API 与前端静态契约（零 CDN、零不安全 DOM 写入、无硬编码路径、海报与脉冲面板契约）。
+测试完全离线：RSS 2.0、Atom、HN API 全部通过可注入的 fetcher 模拟，HTTP 用例在临时端口启动真实服务，覆盖解析器与边界输入（空 Feed、畸形 XML、超长标题 / 摘要截断、命名空间元素）、时间归一化、AI 话题过滤、热词统计、去重入库、单源容错、Markdown 简报导出、跨源共振三层判定（3/3、2/3、1/3 边界与空库容错）、7 天脉冲分桶统计、TLS 上下文与瞬时故障重试、单源刷新、刷新三态汇总、时间范围过滤、高置信共振过滤、批量已读、OPML 导出 XML 合法性、收藏备份容错、自定义源增删 API、一线 Builder 信源注册与解析、`SKILL.md` frontmatter 规范、`llms.txt` 结构与自动生成，以及前端静态契约（零 CDN、零不安全 DOM 写入、无硬编码路径、海报与脉冲面板契约）。
 
 ## 目录结构
 
 ```
 server.py                              后端：抓取 / 解析 / SQLite / HTTP API
-scripts/export_snapshot.py             静态快照导出（GitHub Actions 定时调用）
+scripts/export_snapshot.py             静态快照 + llms.txt 导出（GitHub Actions 定时调用）
+skills/ai-pulse/SKILL.md               Agent Skill（agentskills 规范，零 API Key 接入）
 .github/workflows/update-ai-pulse.yml  每 6 小时抓取 + 提交快照 + 发布 Pages
 docs/COMPETITIVE_AUDIT.md              竞品对标与真实痛点审计
 public/index.html                      前端骨架
@@ -213,6 +248,7 @@ public/styles.css                      Pop Newsroom 视觉系统（Sun Pop / Nig
 public/app.js                          前端逻辑（零依赖，本地后端 / 静态快照双模式）
 public/favicon.svg                     图标
 public/data/snapshot.json              静态快照（由导出脚本生成，Actions 自动更新）
+public/llms.txt                        llmstxt.org 标准索引（随快照同步生成）
 tests/test_ai_pulse.py                 离线自动化测试
 data/ai_pulse.db                       运行时生成的 SQLite 缓存（自动创建）
 ```

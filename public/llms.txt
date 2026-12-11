@@ -1,0 +1,23 @@
+# AI Pulse
+
+> 全球顶尖公司 AI 要闻与最火话题情报台：零 API Key、纯静态、每 6 小时自动更新的真实 AI 情报快照。
+
+AI Pulse 并发聚合顶尖 AI 公司官方 RSS/Atom、Hacker News 公开 API、arXiv 每日 RSS 与一线 AI Builder 工程博客 / 深度播客，全部条目均为真实抓取，零编造、零私人数据。本文件遵循 llmstxt.org 标准，供 Coding Agent 与 LLM 直接读取。
+
+## 机器可读入口
+
+- [实时 JSON 快照](https://2687386380-afk.github.io/ai-pulse/data/snapshot.json): 零 API Key 的完整快照，含 items / sources / resonance / topics / briefing / topic_lexicon
+- [Agent Skill（SKILL.md）](https://github.com/2687386380-afk/ai-pulse/blob/main/skills/ai-pulse/SKILL.md): 教任意 Coding Agent 如何拉取快照并生成当日高置信简报
+- [站点首页](https://2687386380-afk.github.io/ai-pulse/): 人类可读的前端情报台（跨源共振矩阵 · 7 天脉冲波形 · 日报 PNG 导出）
+
+## 今日高置信共振话题
+
+- [Agent](https://aws.amazon.com/blogs/machine-learning/how-jamf-built-an-agentic-ai-assistant-with-amazon-bedrock-agentcore/): 3/3 三层共振 · 高置信信号（官宣 19 · 社区 2 · 论文 19） · 代表条目「How Jamf built an agentic AI assistant with Amazon Bedrock AgentCore」
+- [Coding](https://blog.google/innovation-and-ai/technology/developers-tools/google-ai-ultra-eligible-coding-agents/): 3/3 三层共振 · 高置信信号（官宣 3 · 社区 1 · 论文 7） · 代表条目「Try your Google AI Ultra plan in eligible coding agents」
+- [Safety](https://aws.amazon.com/blogs/machine-learning/deploy-ai-agents-with-layered-policy-governed-isolation-using-strands-box-on-amazon-bedrock-agentcore-runtime/): 3/3 三层共振 · 高置信信号（官宣 2 · 社区 1 · 论文 6） · 代表条目「Deploy AI agents with layered, policy-governed isolation using Strands Box on Am…」
+- [Multimodal](https://deepmind.google/blog/accurate-robust-transcription-for-real-world-audio/): 2/3 双层共振（官宣 4 · 社区 0 · 论文 3） · 代表条目「Accurate, robust transcription for real-world audio」
+- [Inference](https://aws.amazon.com/blogs/machine-learning/odysseys-path-to-real-time-world-model-inference-on-amazon-ec2-p6-b200/): 2/3 双层共振（官宣 1 · 社区 0 · 论文 4） · 代表条目「Odyssey’s path to real-time world model inference on Amazon EC2 P6-B200」
+
+## 快照状态
+
+- [快照生成时间](https://2687386380-afk.github.io/ai-pulse/data/snapshot.json): 2026-12-11T16:07:37Z（UTC）· 共 400 条真实条目 · 21 个公开信源

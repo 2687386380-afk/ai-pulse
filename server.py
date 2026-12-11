@@ -190,6 +190,46 @@ BUILTIN_SOURCES = [
         "url": "https://news.mit.edu/topic/mitartificial-intelligence2-rss.xml",
         "site": "https://news.mit.edu/topic/artificial-intelligence2",
     },
+    {
+        "id": "latent-space",
+        "name": "Latent Space",
+        "kind": "feed",
+        "category": "builders",
+        "url": "https://www.latent.space/feed",
+        "site": "https://www.latent.space/",
+    },
+    {
+        "id": "lil-log",
+        "name": "Lil'Log (Lilian Weng)",
+        "kind": "feed",
+        "category": "builders",
+        "url": "https://lilianweng.github.io/index.xml",
+        "site": "https://lilianweng.github.io/",
+    },
+    {
+        "id": "ahead-of-ai",
+        "name": "Ahead of AI (Sebastian Raschka)",
+        "kind": "feed",
+        "category": "builders",
+        "url": "https://magazine.sebastianraschka.com/feed",
+        "site": "https://magazine.sebastianraschka.com/",
+    },
+    {
+        "id": "eugene-yan",
+        "name": "Eugene Yan",
+        "kind": "feed",
+        "category": "builders",
+        "url": "https://eugeneyan.com/rss/",
+        "site": "https://eugeneyan.com/",
+    },
+    {
+        "id": "interconnects",
+        "name": "Interconnects (Nathan Lambert)",
+        "kind": "feed",
+        "category": "builders",
+        "url": "https://www.interconnects.ai/feed",
+        "site": "https://www.interconnects.ai/",
+    },
 ]
 
 CATEGORY_LABELS = {
@@ -197,6 +237,7 @@ CATEGORY_LABELS = {
     "hn": "HN 最火热议",
     "arxiv": "arXiv 前沿论文",
     "blog": "AI 博客 · 高校动态",
+    "builders": "一线 Builders · 深度播客",
     "custom": "自定义信源",
 }
 
@@ -1745,11 +1786,12 @@ class Aggregator:
             lines.append("")
 
         sections = [
-            ("company", "顶尖公司官宣"),
-            ("blog", "AI 博客 · 高校动态"),
-            ("hn", "HN 最火热议"),
-            ("arxiv", "arXiv 前沿论文"),
-            ("custom", "自定义信源"),
+            ("company", CATEGORY_LABELS["company"]),
+            ("blog", CATEGORY_LABELS["blog"]),
+            ("builders", CATEGORY_LABELS["builders"]),
+            ("hn", CATEGORY_LABELS["hn"]),
+            ("arxiv", CATEGORY_LABELS["arxiv"]),
+            ("custom", CATEGORY_LABELS["custom"]),
         ]
         for category, title in sections:
             section_items = [item for item in items if item["category"] == category]

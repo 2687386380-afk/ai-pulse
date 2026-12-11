@@ -14,6 +14,7 @@
     hn: "HN 最火热议",
     arxiv: "arXiv 前沿论文",
     blog: "AI 博客 · 高校动态",
+    builders: "一线 Builders · 深度播客",
     custom: "自定义信源"
   };
 

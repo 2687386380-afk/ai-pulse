@@ -1179,6 +1179,11 @@ textarea::placeholder {
   color: var(--ink-2);
 }
 
+.badge-builders {
+  background: var(--signal-tint);
+  color: var(--signal-ink);
+}
+
 .badge-fresh {
   font-family: var(--font-mono);
   font-weight: 700;
