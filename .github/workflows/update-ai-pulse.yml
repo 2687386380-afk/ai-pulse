@@ -1,0 +1,61 @@
+name: Update AI Pulse Snapshot
+
+on:
+  schedule:
+    # 每 6 小时抓一次最新真实数据（cron 为 UTC）
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ai-pulse-snapshot
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 抓取真实信源并导出静态快照
+        run: python scripts/export_snapshot.py --output public/data/snapshot.json
+
+      - name: 有变更时自动提交快照
+        id: commit
+        run: |
+          if [ -z "$(git status --porcelain -- public/data/snapshot.json)" ]; then
+            echo "快照无变化，跳过提交"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/data/snapshot.json
+          git commit -m "chore: 更新 AI Pulse 静态快照"
+          git push
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - name: 打包 public/ 作为 Pages 产物
+        if: steps.commit.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+
+      - name: 发布到 GitHub Pages
+        id: deployment
+        if: steps.commit.outputs.changed == 'true' || github.event_name == 'workflow_dispatch'
+        uses: actions/deploy-pages@v4

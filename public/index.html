@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="sun">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="AI Pulse：聚合全球顶尖 AI 公司官方 RSS、Hacker News 最火热议与 arXiv 前沿论文的实时情报台。">
+  <title>AI Pulse · 全球顶尖公司 AI 要闻与最火话题情报网</title>
+  <link rel="icon" href="./favicon.svg">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="halftone" aria-hidden="true"></div>
+
+  <header class="masthead">
+    <div class="masthead-brand">
+      <div class="brand-row">
+        <span class="live-badge" id="live-badge">LIVE</span>
+        <h1 class="brand-title">AI PULSE</h1>
+        <span class="mode-badge" id="mode-badge" hidden>静态快照模式</span>
+      </div>
+      <p class="brand-tagline">全球顶尖公司 AI 要闻 · 最火话题情报台</p>
+      <p class="status-line" id="status-line" aria-live="polite">正在连接情报源…</p>
+      <p class="freshness-line" id="freshness-line" aria-live="polite">上次同步：—</p>
+    </div>
+    <div class="masthead-actions">
+      <button type="button" class="btn btn-ghost" id="btn-help">? 说明 &amp; 反馈</button>
+      <button type="button" class="btn btn-acid" id="btn-refresh">立即刷新</button>
+      <button type="button" class="btn btn-ghost" id="btn-theme">Night Pop</button>
+    </div>
+  </header>
+
+  <div class="marquee" id="marquee" aria-label="最新头条滚动播报">
+    <div class="marquee-track" id="marquee-track"></div>
+  </div>
+
+  <div class="offline-banner" id="offline-banner" hidden>
+    <strong>离线模式</strong>
+    <span id="offline-text">当前无法连接情报源，正在展示本地缓存内容。</span>
+  </div>
+
+  <nav class="tabs" id="tabs" aria-label="内容分区">
+    <button type="button" class="tab is-active" data-tab="all">全部动态</button>
+    <button type="button" class="tab" data-tab="company">顶尖公司官宣</button>
+    <button type="button" class="tab" data-tab="hn">HN 最火热议</button>
+    <button type="button" class="tab" data-tab="arxiv">arXiv 前沿论文</button>
+    <button type="button" class="tab" data-tab="fav">我的收藏</button>
+  </nav>
+
+  <section class="controls" aria-label="筛选与排序">
+    <div class="control control-search">
+      <label class="control-label" for="search-input">关键词</label>
+      <input type="search" id="search-input" class="input" placeholder="搜索标题 / 摘要 / 公司（按 / 聚焦）" autocomplete="off">
+    </div>
+    <div class="control">
+      <label class="control-label" for="source-select">信源</label>
+      <select id="source-select" class="select">
+        <option value="">全部信源</option>
+      </select>
+    </div>
+    <div class="control">
+      <label class="control-label" for="sort-select">排序</label>
+      <select id="sort-select" class="select">
+        <option value="time">最新发布</option>
+        <option value="hot">热度优先</option>
+      </select>
+    </div>
+    <div class="control">
+      <span class="control-label">时间范围</span>
+      <div class="range-chips" id="range-chips" role="group" aria-label="时间范围">
+        <button type="button" class="range-chip is-active" data-range="0">全部</button>
+        <button type="button" class="range-chip" data-range="24">24 小时内</button>
+        <button type="button" class="range-chip" data-range="168">7 天内</button>
+      </div>
+    </div>
+    <label class="toggle" for="unread-toggle">
+      <input type="checkbox" id="unread-toggle">
+      <span>只看未读</span>
+    </label>
+    <div class="result-count" id="result-count">—</div>
+  </section>
+
+  <div class="active-filters" id="active-filters" hidden>
+    <span class="filter-chip" id="topic-chip">
+      <span id="topic-chip-label">话题</span>
+      <button type="button" class="chip-clear" id="topic-clear" aria-label="清除话题过滤">×</button>
+    </span>
+  </div>
+
+  <section class="radar" id="radar" aria-label="信号与噪声跨源共振雷达">
+    <div class="radar-card">
+      <header class="radar-head">
+        <div class="radar-heading">
+          <h2 class="radar-title">信号 vs 噪声 · 跨源共振矩阵</h2>
+          <p class="radar-sub" id="resonance-note">正在分析三层信号…</p>
+        </div>
+        <div class="radar-actions">
+          <div class="resonance-summary" id="resonance-summary"></div>
+          <button type="button" class="btn btn-coral" id="btn-poster">导出今日波普日报 PNG</button>
+        </div>
+      </header>
+      <div class="resonance-matrix" id="resonance-matrix"></div>
+      <div class="resonance-compare" id="resonance-compare" hidden></div>
+    </div>
+  </section>
+
+  <main class="layout">
+    <section class="feed-column">
+      <div class="feed" id="feed" aria-live="polite"></div>
+      <div class="empty" id="feed-empty" hidden>
+        <p class="empty-title">没有匹配的条目</p>
+        <p class="empty-text" id="feed-empty-text">换个筛选条件，或点击「立即刷新」拉取最新情报。</p>
+      </div>
+    </section>
+
+    <aside class="sidebar">
+      <section class="panel panel-topics">
+        <header class="panel-head">
+          <h2 class="panel-title">今日最火话题</h2>
+          <span class="panel-note" id="topic-note">基于真实标题词频</span>
+        </header>
+        <div class="topic-cloud" id="topic-cloud"></div>
+        <ol class="topic-list" id="topic-list"></ol>
+      </section>
+
+      <section class="panel panel-sources">
+        <header class="panel-head">
+          <h2 class="panel-title">信源健康</h2>
+          <span class="panel-note" id="source-note">实时状态</span>
+        </header>
+        <button type="button" class="btn btn-ghost btn-add-source" id="btn-add-source">+ 添加自定义 RSS/Atom 源</button>
+        <ul class="source-list" id="source-list"></ul>
+      </section>
+
+      <section class="panel panel-brief">
+        <header class="panel-head">
+          <h2 class="panel-title">今日简报</h2>
+          <span class="panel-note">Markdown</span>
+        </header>
+        <pre class="brief-preview" id="brief-preview">正在生成简报…</pre>
+        <div class="brief-actions">
+          <button type="button" class="btn btn-cobalt" id="btn-copy-brief">复制简报</button>
+          <button type="button" class="btn btn-ghost" id="btn-download-brief">下载 .md</button>
+          <button type="button" class="btn btn-coral" id="btn-poster-brief">导出波普日报 PNG</button>
+        </div>
+      </section>
+    </aside>
+  </main>
+
+  <footer class="footer">
+    <p>AI Pulse · 全部条目来自真实公开信源（官方 RSS/Atom · Hacker News Firebase API · arXiv RSS），零 API Key、零编造。</p>
+  </footer>
+
+  <canvas id="poster-canvas" class="poster-canvas" width="1080" height="1440" hidden></canvas>
+
+  <div class="modal" id="source-modal" hidden>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="source-modal-title">
+      <header class="modal-head">
+        <h2 class="modal-title" id="source-modal-title">添加自定义 RSS/Atom 源</h2>
+        <button type="button" class="chip-clear" id="source-modal-close" aria-label="关闭">×</button>
+      </header>
+      <form class="modal-body" id="source-form">
+        <label class="field" for="source-name">
+          <span class="field-label">信源名称</span>
+          <input type="text" id="source-name" class="input" maxlength="80" autocomplete="off" required>
+        </label>
+        <label class="field" for="source-url">
+          <span class="field-label">RSS / Atom 地址（必填，需为完整网络地址）</span>
+          <input type="url" id="source-url" class="input" autocomplete="off" required>
+        </label>
+        <label class="field" for="source-site">
+          <span class="field-label">官网地址（可选）</span>
+          <input type="url" id="source-site" class="input" autocomplete="off">
+        </label>
+        <p class="modal-error" id="source-error" hidden></p>
+        <div class="modal-actions">
+          <button type="button" class="btn btn-ghost" id="source-cancel">取消</button>
+          <button type="submit" class="btn btn-acid" id="source-submit">添加并抓取</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="modal" id="help-modal" hidden>
+    <div class="modal-card modal-card-wide" role="dialog" aria-modal="true" aria-labelledby="help-modal-title">
+      <header class="modal-head">
+        <h2 class="modal-title" id="help-modal-title">使用说明 &amp; 反馈</h2>
+        <button type="button" class="chip-clear" id="help-modal-close" aria-label="关闭">×</button>
+      </header>
+      <div class="modal-body help-body" id="help-body"></div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="./app.js"></script>
+</body>
+</html>
